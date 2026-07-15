@@ -1,0 +1,82 @@
+#include <nds.h>
+#include <string.h>
+#include "video_ds.h"
+
+static uint16_t *s_fb;      /* main-engine (top) BGR555 bitmap bg */
+static uint16_t *s_sub_fb;  /* sub-engine (bottom) bitmap, for dual-screen */
+static int s_bg, s_sub_bg;
+
+void vid_ds_init(void)
+{
+    videoSetMode(MODE_5_2D);
+    vramSetBankA(VRAM_A_MAIN_BG);
+    s_bg = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
+    s_fb = bgGetGfxPtr(s_bg);
+    vid_ds_clear();
+}
+
+void vid_ds_init_bottom(void)
+{
+    videoSetModeSub(MODE_5_2D);
+    vramSetBankC(VRAM_C_SUB_BG);
+    s_sub_bg = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
+    s_sub_fb = bgGetGfxPtr(s_sub_bg);
+    if (s_sub_fb) memset(s_sub_fb, 0, 256 * 256 * 2);
+}
+
+void vid_ds_clear(void)
+{
+    if (s_fb) memset(s_fb, 0, 256 * 256 * 2);
+}
+
+static inline uint16_t rgb24_to_555(uint8_t r, uint8_t g, uint8_t b)
+{
+    return 0x8000 | ((b >> 3) << 10) | ((g >> 3) << 5) | (r >> 3);
+}
+
+static void blit_rgb24(uint16_t *fb, const uint8_t *rgb, int w, int h)
+{
+    if (!fb || !rgb) return;
+    if (w <= VID_DS_W && h <= VID_DS_H) {
+        int ox = (VID_DS_W - w) / 2, oy = (VID_DS_H - h) / 2;
+        for (int y = 0; y < h; y++) {
+            uint16_t *d = fb + (y + oy) * 256 + ox;
+            const uint8_t *s = rgb + (size_t)y * w * 3;
+            for (int x = 0; x < w; x++, s += 3)
+                d[x] = rgb24_to_555(s[0], s[1], s[2]);
+        }
+        return;
+    }
+    int dw = VID_DS_W, dh = VID_DS_H;
+    if (w * dh > h * dw) dh = (h * dw) / w; else dw = (w * dh) / h;
+    int ox = (VID_DS_W - dw) / 2, oy = (VID_DS_H - dh) / 2;
+    for (int y = 0; y < dh; y++) {
+        int sy = y * h / dh;
+        uint16_t *d = fb + (y + oy) * 256 + ox;
+        const uint8_t *srow = rgb + (size_t)sy * w * 3;
+        for (int x = 0; x < dw; x++) {
+            const uint8_t *s = srow + (x * w / dw) * 3;
+            d[x] = rgb24_to_555(s[0], s[1], s[2]);
+        }
+    }
+}
+
+void vid_ds_draw_rgb24(const uint8_t *rgb, int w, int h)
+{ blit_rgb24(s_fb, rgb, w, h); }
+
+void vid_ds_draw_rgb24_bottom(const uint8_t *rgb, int w, int h)
+{ blit_rgb24(s_sub_fb, rgb, w, h); }
+
+void vid_ds_draw_bgr555(const uint16_t *px, int w, int h)
+{
+    if (!s_fb || !px) return;
+    int cw = w < VID_DS_W ? w : VID_DS_W;
+    int ch = h < VID_DS_H ? h : VID_DS_H;
+    int ox = (VID_DS_W - cw) / 2, oy = (VID_DS_H - ch) / 2;
+    for (int y = 0; y < ch; y++) {
+        uint16_t *d = s_fb + (y + oy) * 256 + ox;
+        const uint16_t *s = px + (size_t)y * w;
+        for (int x = 0; x < cw; x++)
+            d[x] = s[x] | 0x8000;
+    }
+}
