@@ -28,4 +28,12 @@ void vid_ds_draw_rgb24_bottom(const uint8_t *rgb, int w, int h);
  * decode straight to 555 (RVID, etc). */
 void vid_ds_draw_bgr555(const uint16_t *px, int w, int h);
 
+/* Return a pointer into the top-screen framebuffer already offset to center
+ * a w*h image (w<=256, h<=192; no scaling), with row stride 256 u16s. Lets
+ * a decoder write pixels straight into VRAM, skipping an intermediate
+ * buffer + blit copy. Caller must fill exactly w columns per row using the
+ * returned stride to advance rows. Returns NULL if the top screen isn't set
+ * up or the image doesn't fit without scaling. */
+uint16_t *vid_ds_lock_top(int w, int h, int *stride);
+
 #endif

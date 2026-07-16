@@ -64,6 +64,14 @@ static void blit_rgb24(uint16_t *fb, const uint8_t *rgb, int w, int h)
 void vid_ds_draw_rgb24(const uint8_t *rgb, int w, int h)
 { blit_rgb24(s_fb, rgb, w, h); }
 
+uint16_t *vid_ds_lock_top(int w, int h, int *stride)
+{
+    if (!s_fb || w > VID_DS_W || h > VID_DS_H) return NULL;
+    int ox = (VID_DS_W - w) / 2, oy = (VID_DS_H - h) / 2;
+    *stride = 256;
+    return s_fb + oy * 256 + ox;
+}
+
 void vid_ds_draw_rgb24_bottom(const uint8_t *rgb, int w, int h)
 { blit_rgb24(s_sub_fb, rgb, w, h); }
 

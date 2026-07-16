@@ -21,8 +21,9 @@ static inline uint16_t rgb_to_bgr555(int r, int g, int b) {
 }
 
 /* Convert YUV frame directly to BGR555 for DS display (skips RGB24 intermediate).
- * moflex==0 => YCgCo (native DS), else BT.601 YCbCr. */
-static void frame_to_bgr555(const MoFrame *f, uint16_t *bgr555, int dw, int dh)
+ * moflex==0 => YCgCo (native DS), else BT.601 YCbCr. Processes 2 luma samples
+ * per chroma sample (YUV420P) to halve the chroma math. `stride` is in u16s. */
+static void frame_to_bgr555(const MoFrame *f, uint16_t *bgr555, int dw, int dh, int stride)
 {
     const uint8_t *Y  = f->data[0];
     const uint8_t *P1 = f->data[1];   /* YCgCo: Cg   | YCbCr: Cb */
@@ -34,89 +35,31 @@ static void frame_to_bgr555(const MoFrame *f, uint16_t *bgr555, int dw, int dh)
         const uint8_t *yr = Y + y * ls0;
         const uint8_t *c1_row = P1 + (y >> 1) * ls1;
         const uint8_t *c2_row = P2 + (y >> 1) * ls2;
-        uint16_t *d = bgr555 + (size_t)y * 256;
-        for (int x = 0; x < dw; x++) {
+        uint16_t *d = bgr555 + (size_t)y * stride;
+        int x = 0;
+        for (; x + 1 < dw; x += 2, d += 2) {
             int c1 = c1_row[x >> 1] - 128;
             int c2 = c2_row[x >> 1] - 128;
-            int yy = yr[x];
-            int r, g, b;
             if (is_ycgco) {  /* YCgCo: c1=Cg, c2=Co */
-                int t = yy - c1;
-                r = clamp8(t + c2);
-                g = clamp8(yy + c1);
-                b = clamp8(t - c2);
+                int t0 = yr[x] - c1, t1 = yr[x + 1] - c1;
+                d[0] = rgb_to_bgr555(clamp8(t0 + c2), clamp8(yr[x] + c1), clamp8(t0 - c2));
+                d[1] = rgb_to_bgr555(clamp8(t1 + c2), clamp8(yr[x + 1] + c1), clamp8(t1 - c2));
             } else {  /* BT.601: c1=Cb, c2=Cr */
-                r = clamp8(yy + ((91881  * c2) >> 16));
-                g = clamp8(yy - ((22554  * c1) >> 16) - ((46802 * c2) >> 16));
-                b = clamp8(yy + ((116130 * c1) >> 16));
-            }
-            d[x] = rgb_to_bgr555(r, g, b);
-        }
-    }
-}
-
-/* Convert one decoded YUV420P frame (coded planes) to a packed RGB24 buffer of
- * the display size. moflex==0 => YCgCo (native DS), else BT.601 YCbCr. */
-static void frame_to_rgb(const MoFrame *f, uint8_t *rgb, int dw, int dh)
-{
-    const uint8_t *Y  = f->data[0];
-    const uint8_t *P1 = f->data[1];   /* YCgCo: Cg   | YCbCr: Cb */
-    const uint8_t *P2 = f->data[2];   /* YCgCo: Co   | YCbCr: Cr */
-    int ls0 = f->linesize[0], ls1 = f->linesize[1], ls2 = f->linesize[2];
-    int is_ycgco = !f->moflex;
-
-    for (int y = 0; y < dh; y++) {
-        const uint8_t *yr = Y + y * ls0;
-        const uint8_t *c1_row = P1 + (y >> 1) * ls1;
-        const uint8_t *c2_row = P2 + (y >> 1) * ls2;
-        uint8_t *d = rgb + (size_t)y * dw * 3;
-        for (int x = 0; x < dw; x += 2, d += 6) {
-            int c1 = c1_row[x >> 1] - 128;
-            int c2 = c2_row[x >> 1] - 128;
-
-            if (is_ycgco) {  /* YCgCo: c1=Cg, c2=Co */
-                int t0 = yr[x] - c1;
-                int r0 = clamp8(t0 + c2);
-                int g0 = clamp8(yr[x] + c1);
-                int b0 = clamp8(t0 - c2);
-                d[0] = r0; d[1] = g0; d[2] = b0;
-                if (x + 1 < dw) {
-                    int t1 = yr[x + 1] - c1;
-                    int r1 = clamp8(t1 + c2);
-                    int g1 = clamp8(yr[x + 1] + c1);
-                    int b1 = clamp8(t1 - c2);
-                    d[3] = r1; d[4] = g1; d[5] = b1;
-                }
-            } else {  /* BT.601: c1=Cb, c2=Cr */
-                int r0 = clamp8(yr[x] + ((91881  * c2) >> 16));
-                int g0 = clamp8(yr[x] - ((22554  * c1) >> 16) - ((46802 * c2) >> 16));
-                int b0 = clamp8(yr[x] + ((116130 * c1) >> 16));
-                d[0] = r0; d[1] = g0; d[2] = b0;
-                if (x + 1 < dw) {
-                    int r1 = clamp8(yr[x + 1] + ((91881  * c2) >> 16));
-                    int g1 = clamp8(yr[x + 1] - ((22554  * c1) >> 16) - ((46802 * c2) >> 16));
-                    int b1 = clamp8(yr[x + 1] + ((116130 * c1) >> 16));
-                    d[3] = r1; d[4] = g1; d[5] = b1;
-                }
+                int cr = (91881 * c2) >> 16, cg = ((22554 * c1) >> 16) + ((46802 * c2) >> 16), cb = (116130 * c1) >> 16;
+                d[0] = rgb_to_bgr555(clamp8(yr[x]     + cr), clamp8(yr[x]     - cg), clamp8(yr[x]     + cb));
+                d[1] = rgb_to_bgr555(clamp8(yr[x + 1] + cr), clamp8(yr[x + 1] - cg), clamp8(yr[x + 1] + cb));
             }
         }
-        if (dw & 1) {
-            uint8_t *d = rgb + (size_t)y * dw * 3 + (dw - 1) * 3;
-            int c1 = c1_row[(dw - 1) >> 1] - 128;
-            int c2 = c2_row[(dw - 1) >> 1] - 128;
-            int yy = yr[dw - 1];
-            int r, g, bl;
+        if (x < dw) {
+            int c1 = c1_row[x >> 1] - 128, c2 = c2_row[x >> 1] - 128, yy = yr[x];
             if (is_ycgco) {
                 int t = yy - c1;
-                r = clamp8(t + c2);
-                g = clamp8(yy + c1);
-                bl = clamp8(t - c2);
+                d[0] = rgb_to_bgr555(clamp8(t + c2), clamp8(yy + c1), clamp8(t - c2));
             } else {
-                r = clamp8(yy + ((91881  * c2) >> 16));
-                g = clamp8(yy - ((22554  * c1) >> 16) - ((46802 * c2) >> 16));
-                bl = clamp8(yy + ((116130 * c1) >> 16));
+                d[0] = rgb_to_bgr555(clamp8(yy + ((91881 * c2) >> 16)),
+                                     clamp8(yy - ((22554 * c1) >> 16) - ((46802 * c2) >> 16)),
+                                     clamp8(yy + ((116130 * c1) >> 16)));
             }
-            d[0] = r; d[1] = g; d[2] = bl;
         }
     }
 }
@@ -231,8 +174,7 @@ int mods_play(const char *path)
         sx_on = (sx_open(&sx, fp, acodec_info_off, (int)achan, (int)arate) == 0);
 
     MobiDecoder *dec = mobi_open(cw, ch);
-    uint8_t *rgb = malloc((size_t)dw * dh * 3);
-    if (!dec || !rgb) { if (sx_on) sx_close(&sx); free(rgb); if (dec) mobi_close(dec); fclose(fp); return -1; }
+    if (!dec) { if (sx_on) sx_close(&sx); fclose(fp); return -1; }
 
     /* First frame offset lives in the keyframe table: [u32 frame_no][u32 off]. */
     fseek(fp, kf_table_off + 4, SEEK_SET);
@@ -285,9 +227,12 @@ int mods_play(const char *path)
         }
         u16 t1 = timerElapsed(3);
 
-        frame_to_rgb(out, rgb, dw, dh);
-        u16 t2 = timerElapsed(3);
-        vid_ds_draw_rgb24(rgb, dw, dh);
+        u16 t2 = t1;  /* convert + draw are now fused into one pass below */
+        {
+            int stride;
+            uint16_t *fb = vid_ds_lock_top(dw, dh, &stride);
+            if (fb) frame_to_bgr555(out, fb, dw, dh, stride);
+        }
         u16 t3 = timerElapsed(3);
 
         /* decode + stream this frame's SX audio before pacing the frame */
@@ -307,11 +252,11 @@ int mods_play(const char *path)
         if (prof_frames == 30) {
             u32 total = prof_decode + prof_convert + prof_draw + prof_audio + prof_wait;
             iprintf("Profile (30 frames):\n");
-            iprintf("  decode:  %5u (%3u%%)\n", prof_decode / prof_frames, (prof_decode*100)/total);
-            iprintf("  convert: %5u (%3u%%)\n", prof_convert / prof_frames, (prof_convert*100)/total);
-            iprintf("  draw:    %5u (%3u%%)\n", prof_draw / prof_frames, (prof_draw*100)/total);
-            iprintf("  audio:   %5u (%3u%%)\n", prof_audio / prof_frames, (prof_audio*100)/total);
-            iprintf("  wait:    %5u (%3u%%)\n", prof_wait / prof_frames, (prof_wait*100)/total);
+            iprintf("  decode:  %5lu (%3lu%%)\n", prof_decode / prof_frames, (prof_decode*100)/total);
+            iprintf("  convert: %5lu (%3lu%%)\n", prof_convert / prof_frames, (prof_convert*100)/total);
+            iprintf("  draw:    %5lu (%3lu%%)\n", prof_draw / prof_frames, (prof_draw*100)/total);
+            iprintf("  audio:   %5lu (%3lu%%)\n", prof_audio / prof_frames, (prof_audio*100)/total);
+            iprintf("  wait:    %5lu (%3lu%%)\n", prof_wait / prof_frames, (prof_wait*100)/total);
             prof_decode = prof_convert = prof_draw = prof_audio = prof_wait = prof_frames = 0;
         }
         if (ctrl.stop) stop = 1;
@@ -340,7 +285,6 @@ int mods_play(const char *path)
     if (sx_on) sx_close(&sx);
     free(kf_frame); free(kf_off);
     free(chunk);
-    free(rgb);
     mobi_close(dec);
     fclose(fp);
     vid_ds_clear();
