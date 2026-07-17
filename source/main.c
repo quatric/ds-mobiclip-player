@@ -136,6 +136,12 @@ static int   g_nent;
 static char dual_first[768];
 static int  dual_pending;
 
+static void make_full(const char *cwd, const char *name, char *out, int outsz)
+{
+    snprintf(out, outsz, "%s%s%s",
+             cwd, cwd[strlen(cwd)-1] == '/' ? "" : "/", name);
+}
+
 static int ent_cmp(const void *a, const void *b)
 {
     const Entry *x = a, *y = b;
@@ -178,7 +184,7 @@ static void draw_browser(const char *cwd, int sel, int top)
 {
     consoleClear();
     if (dual_pending)
-        iprintf("DUAL: pick 2nd video (bottom)\n");
+        iprintf("DUAL: pick bottom video\n");
     else
         iprintf("Mobiflip DS  %s\n", cwd);
     iprintf("--------------------------------\n");
@@ -191,7 +197,10 @@ static void draw_browser(const char *cwd, int sel, int top)
         else
             iprintf("%c %-22.22s %s\n", mark, e->name, kind_tag(e->kind));
     }
-    iprintf("\nA play/open  B up  START exit");
+    if (dual_pending)
+        iprintf("\nA bottom+play  B cancel");
+    else
+        iprintf("\nA play  B up  Y dual  START exit");
 }
 
 int main(void)
@@ -222,10 +231,23 @@ int main(void)
         if (sel >= top + 20) top = sel - 19;
 
         if (k & KEY_B) {
-            char *slash = strrchr(cwd, '/');
-            if (slash && slash != cwd) *slash = 0;
-            else strcpy(cwd, "/");
-            scan_dir(cwd); sel = 0; top = 0;
+            if (dual_pending) {
+                dual_pending = 0;   /* cancel dual selection, stay put */
+            } else {
+                char *slash = strrchr(cwd, '/');
+                if (slash && slash != cwd) *slash = 0;
+                else strcpy(cwd, "/");
+                scan_dir(cwd); sel = 0; top = 0;
+            }
+        }
+
+        /* Y: mark the highlighted file as the top video, then A picks bottom. */
+        if (k & KEY_Y && g_nent > 0 && !dual_pending) {
+            Entry *e = &g_ent[sel];
+            if (!e->is_dir && e->kind != K_NONE) {
+                make_full(cwd, e->name, dual_first, sizeof(dual_first));
+                dual_pending = 1;
+            }
         }
 
         if (k & KEY_A && g_nent > 0) {
@@ -242,25 +264,19 @@ int main(void)
                 scan_dir(cwd); sel = 0; top = 0;
             } else {
                 char full[768];
-                snprintf(full, sizeof(full), "%s%s%s",
-                         cwd, cwd[strlen(cwd)-1] == '/' ? "" : "/", e->name);
+                make_full(cwd, e->name, full, sizeof(full));
                 if (dual_pending) {
-                    dual_play(dual_first, full);
+                    dual_play(dual_first, full);   /* top = dual_first, bottom = full */
                     dual_pending = 0;
                     consoleDemoInit();   /* dual_play took over the bottom screen */
                 } else {
                     play_file(full, e->kind);
-                    if (pb_take_dual_request()) {   /* Y pressed: pick a 2nd video */
-                        strncpy(dual_first, full, sizeof(dual_first) - 1);
-                        dual_first[sizeof(dual_first)-1] = 0;
-                        dual_pending = 1;
-                    }
                 }
                 lcdMainOnTop();     /* undo any screen swap before returning to browser */
             }
         }
 
-        if (k & (KEY_UP|KEY_DOWN|KEY_A|KEY_B))
+        if (k & (KEY_UP|KEY_DOWN|KEY_A|KEY_B|KEY_Y))
             draw_browser(cwd, sel, top);
     }
     return 0;
