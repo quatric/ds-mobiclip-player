@@ -14,15 +14,33 @@
 static unsigned rl16(FILE *f){ int a=fgetc(f),b=fgetc(f); return (a&0xFF)|((b&0xFF)<<8); }
 static unsigned rl32(FILE *f){ unsigned a=rl16(f),b=rl16(f); return a|(b<<16); }
 
-static inline uint8_t clamp8(int v){ return v<0?0:(v>255?255:(uint8_t)v); }
-
-static inline uint16_t rgb_to_bgr555(int r, int g, int b) {
-    return 0x8000 | (((uint8_t)b >> 3) << 10) | (((uint8_t)g >> 3) << 5) | ((uint8_t)r >> 3);
+/* Per-channel clamp+shift+pack LUTs for BGR555: index (value + 256), value may
+ * be out of [0,255] before clamping. r5 holds bits 0-4, g5 bits 5-9, b5 bits
+ * 10-14, each already the clamped 5-bit channel shifted into place. Verified
+ * bit-identical to the arithmetic clamp8()/rgb_to_bgr555() path over the full
+ * Y/chroma input space, index range [1,767] within the 1024-entry tables. */
+static uint16_t g_r5[1024], g_g5[1024], g_b5[1024];
+static int g_lut_ready;
+static void build_bgr555_lut(void)
+{
+    for (int i = 0; i < 1024; i++) {
+        int v = i - 256;
+        if (v < 0) v = 0; else if (v > 255) v = 255;
+        int c = v >> 3;
+        g_r5[i] = c;
+        g_g5[i] = c << 5;
+        g_b5[i] = c << 10;
+    }
+    g_lut_ready = 1;
 }
 
 /* Convert YUV frame directly to BGR555 for DS display (skips RGB24 intermediate).
- * moflex==0 => YCgCo (native DS), else BT.601 YCbCr. Processes 2 luma samples
- * per chroma sample (YUV420P) to halve the chroma math. `stride` is in u16s. */
+ * moflex==0 => YCgCo (native DS), else BT.601 YCbCr. Chroma-derived offsets are
+ * computed once per 2x1 luma pair (YUV420P), then each channel is clamped and
+ * packed with a table lookup instead of a branch. `stride` is in u16s.
+ * Built in ARM mode (not THUMB): this is the hottest per-frame loop. noinline
+ * keeps it a standalone ARM function (else it inlines into THUMB mods_play). */
+__attribute__((target("arm"), noinline))
 static void frame_to_bgr555(const MoFrame *f, uint16_t *bgr555, int dw, int dh, int stride)
 {
     const uint8_t *Y  = f->data[0];
@@ -40,26 +58,28 @@ static void frame_to_bgr555(const MoFrame *f, uint16_t *bgr555, int dw, int dh, 
         for (; x + 1 < dw; x += 2, d += 2) {
             int c1 = c1_row[x >> 1] - 128;
             int c2 = c2_row[x >> 1] - 128;
-            if (is_ycgco) {  /* YCgCo: c1=Cg, c2=Co */
-                int t0 = yr[x] - c1, t1 = yr[x + 1] - c1;
-                d[0] = rgb_to_bgr555(clamp8(t0 + c2), clamp8(yr[x] + c1), clamp8(t0 - c2));
-                d[1] = rgb_to_bgr555(clamp8(t1 + c2), clamp8(yr[x + 1] + c1), clamp8(t1 - c2));
-            } else {  /* BT.601: c1=Cb, c2=Cr */
-                int cr = (91881 * c2) >> 16, cg = ((22554 * c1) >> 16) + ((46802 * c2) >> 16), cb = (116130 * c1) >> 16;
-                d[0] = rgb_to_bgr555(clamp8(yr[x]     + cr), clamp8(yr[x]     - cg), clamp8(yr[x]     + cb));
-                d[1] = rgb_to_bgr555(clamp8(yr[x + 1] + cr), clamp8(yr[x + 1] - cg), clamp8(yr[x + 1] + cb));
+            int rOff, gOff, bOff;
+            if (is_ycgco) {  /* R=Y+(Co-Cg), G=Y+Cg, B=Y-(Cg+Co) */
+                rOff = c2 - c1; gOff = c1; bOff = -(c1 + c2);
+            } else {         /* BT.601 */
+                rOff = (91881 * c2) >> 16;
+                gOff = -((22554 * c1) >> 16) - ((46802 * c2) >> 16);
+                bOff = (116130 * c1) >> 16;
             }
+            int y0 = yr[x], y1 = yr[x + 1];
+            d[0] = 0x8000 | g_b5[y0 + bOff + 256] | g_g5[y0 + gOff + 256] | g_r5[y0 + rOff + 256];
+            d[1] = 0x8000 | g_b5[y1 + bOff + 256] | g_g5[y1 + gOff + 256] | g_r5[y1 + rOff + 256];
         }
         if (x < dw) {
             int c1 = c1_row[x >> 1] - 128, c2 = c2_row[x >> 1] - 128, yy = yr[x];
-            if (is_ycgco) {
-                int t = yy - c1;
-                d[0] = rgb_to_bgr555(clamp8(t + c2), clamp8(yy + c1), clamp8(t - c2));
-            } else {
-                d[0] = rgb_to_bgr555(clamp8(yy + ((91881 * c2) >> 16)),
-                                     clamp8(yy - ((22554 * c1) >> 16) - ((46802 * c2) >> 16)),
-                                     clamp8(yy + ((116130 * c1) >> 16)));
+            int rOff, gOff, bOff;
+            if (is_ycgco) { rOff = c2 - c1; gOff = c1; bOff = -(c1 + c2); }
+            else {
+                rOff = (91881 * c2) >> 16;
+                gOff = -((22554 * c1) >> 16) - ((46802 * c2) >> 16);
+                bOff = (116130 * c1) >> 16;
             }
+            d[0] = 0x8000 | g_b5[yy + bOff + 256] | g_g5[yy + gOff + 256] | g_r5[yy + rOff + 256];
         }
     }
 }
@@ -189,13 +209,11 @@ int mods_play(const char *path)
     uint8_t *chunk = NULL;
     int chunk_cap = 0;
 
+    if (!g_lut_ready) build_bgr555_lut();
     vid_ds_clear();
 
     PbCtrl ctrl; pb_init(&ctrl, nframes);
     int stop = 0, unsupported = 0;
-    uint32_t prof_decode = 0, prof_convert = 0, prof_draw = 0, prof_audio = 0, prof_wait = 0;
-    int prof_frames = 0;
-    timerStart(3, ClockDivider_1, 0, NULL);
     for (unsigned i = 0; i < nframes && !stop; i++) {
         long pos = ftell(fp);
         if (frame_data_end && pos >= frame_data_end) break;
@@ -220,45 +238,23 @@ int mods_play(const char *path)
         MoFrame *out = NULL;
         /* Feed the whole chunk; the MobiClip decoder stops after the video
          * bitstream and ignores any embedded audio tail. */
-        u16 t0 = timerElapsed(3);
         if (mobi_decode(dec, chunk, size, &out) < 0 || !out) {
             unsupported = 1;
             break;
         }
-        u16 t1 = timerElapsed(3);
 
-        u16 t2 = t1;  /* convert + draw are now fused into one pass below */
+        /* YUV -> BGR555 straight into the top-screen framebuffer (no RGB24). */
         {
             int stride;
             uint16_t *fb = vid_ds_lock_top(dw, dh, &stride);
             if (fb) frame_to_bgr555(out, fb, dw, dh, stride);
         }
-        u16 t3 = timerElapsed(3);
 
         /* decode + stream this frame's SX audio before pacing the frame */
         if (sx_on)
             sx_frame(&sx, chunk, (int)size, mobi_consumed_bytes(dec), out->key_frame, word & 0x3FFF);
-        u16 t4 = timerElapsed(3);
 
         pb_wait(&ctrl, (int)i, vpf);
-        u16 t5 = timerElapsed(3);
-
-        prof_decode += t1 - t0;
-        prof_convert += t2 - t1;
-        prof_draw += t3 - t2;
-        prof_audio += t4 - t3;
-        prof_wait += t5 - t4;
-        prof_frames++;
-        if (prof_frames == 30) {
-            u32 total = prof_decode + prof_convert + prof_draw + prof_audio + prof_wait;
-            iprintf("Profile (30 frames):\n");
-            iprintf("  decode:  %5lu (%3lu%%)\n", prof_decode / prof_frames, (prof_decode*100)/total);
-            iprintf("  convert: %5lu (%3lu%%)\n", prof_convert / prof_frames, (prof_convert*100)/total);
-            iprintf("  draw:    %5lu (%3lu%%)\n", prof_draw / prof_frames, (prof_draw*100)/total);
-            iprintf("  audio:   %5lu (%3lu%%)\n", prof_audio / prof_frames, (prof_audio*100)/total);
-            iprintf("  wait:    %5lu (%3lu%%)\n", prof_wait / prof_frames, (prof_wait*100)/total);
-            prof_decode = prof_convert = prof_draw = prof_audio = prof_wait = prof_frames = 0;
-        }
         if (ctrl.stop) stop = 1;
 
         /* LEFT/RIGHT: jump to the previous/next keyframe (intra, so no decoder

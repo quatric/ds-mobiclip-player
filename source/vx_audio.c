@@ -193,6 +193,7 @@ static int decode_aframe(VxAudio *s, BitReader *gb, int16_t *out)
     return 0;
 }
 
+__attribute__((target("arm")))
 int vxa_decode(VxAudio *a, BitReader *gb, int nb_aframes, int16_t *out)
 {
     int n = 0;

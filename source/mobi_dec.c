@@ -338,6 +338,7 @@ static void inverse4(unsigned *rs)
     rs[3] = a - c;
 }
 
+__attribute__((target("arm")))
 static void idct(int *arr, int size)
 {
     int e, f, g, h;
@@ -376,6 +377,7 @@ static void read_run_encoding(MobiDecoder *s, int *last, int *run, int *level)
     *level = n & 0x1F;
 }
 
+__attribute__((target("arm")))
 static int add_coefficients(MobiDecoder *s, MoFrame *frame,
                             int bx, int by, int size, int plane)
 {
@@ -789,6 +791,7 @@ static int get_index(int x)
     return x == 16 ? 0 : x == 8 ? 1 : x == 4 ? 2 : x == 2 ? 3 : 0;
 }
 
+__attribute__((target("arm")))
 static int predict_motion(MobiDecoder *s, int width, int height, int index,
                           int offsetm, int offsetx, int offsety)
 {
