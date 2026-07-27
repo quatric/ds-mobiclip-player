@@ -3,8 +3,10 @@
 #include <string.h>
 #include "sndstream.h"
 
-#define RING 65536            /* samples (~1.36 s @48 kHz); 128 KB */
-#define LEAD (RING / 4)       /* buffer this much before starting playback */
+#define RING 131072           /* samples (~2.7 s @48 kHz); 256 KB. Large enough
+                               * that clock drift can't lap it within a clip. */
+#define LEAD 24576            /* ~0.5 s cushion: absorbs heavy frames (e.g. a
+                               * keyframe's full intra decode) without draining. */
 
 static int16_t *s_ring;
 static int      s_wpos;       /* total samples written (mod RING = ring index) */
@@ -36,13 +38,26 @@ static void begin_playback(void)
 void snd_stream_push(const int16_t *samples, int n)
 {
     if (!s_ring || n <= 0) return;
+    int w = s_wpos % RING;
     for (int i = 0; i < n; i++)
-        s_ring[(s_wpos + i) % RING] = samples[i];
+        s_ring[(w + i) % RING] = samples[i];
+    /* Flush ONLY the samples just written (handling ring wrap) instead of the
+     * whole ring -- flushing all 256KB on every push starved the decode loop and
+     * under-ran the ring. DC_FlushRange rounds to cache lines, which is fine. */
+    if (w + n <= RING) {
+        DC_FlushRange(&s_ring[w], n * 2);
+    } else {
+        DC_FlushRange(&s_ring[w], (RING - w) * 2);
+        DC_FlushRange(&s_ring[0], (n - (RING - w)) * 2);
+    }
     s_wpos += n;
-    DC_FlushRange(s_ring, RING * 2);   /* keep it simple: flush the whole ring */
     if (!s_started && s_wpos >= LEAD)
         begin_playback();
 }
+
+int snd_stream_pos(void)   { return s_wpos; }
+int snd_stream_lead(void)  { return LEAD; }
+int snd_stream_playing(void){ return s_started; }
 
 void snd_stream_flush(void)
 {

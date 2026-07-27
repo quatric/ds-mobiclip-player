@@ -86,11 +86,12 @@ static void play_flipnote(const char *path)
     while (running) {
         flip_reset(f);
         for (int i = 0; i < nframes && running; i++) {
+            int skip = pb_begin(&ctrl, i, vpf);
             const uint8_t *rgb = flip_decode(f, i);
-            if (rgb) {
+            if (rgb && !skip) {
                 vid_ds_draw_rgb24(rgb, flip_width(f), flip_height(f));
             }
-            pb_wait(&ctrl, i, vpf);
+            pb_wait(&ctrl);
             if (ctrl.stop) running = false;
         }
         /* loop: restart BGM in sync with video (sample loops on its own) */
@@ -200,7 +201,7 @@ static void draw_browser(const char *cwd, int sel, int top)
     if (dual_pending)
         iprintf("\nA bottom+play  B cancel");
     else
-        iprintf("\nA play  B up  Y dual  START exit");
+        iprintf("\nA play  B up  </>video  Y dual  START exit");
 }
 
 int main(void)
@@ -227,6 +228,17 @@ int main(void)
 
         if (k & KEY_UP)   { if (sel > 0) sel--; }
         if (k & KEY_DOWN) { if (sel < g_nent - 1) sel++; }
+
+        /* LEFT/RIGHT: page up/down through the file list by a full screen. */
+        if (k & KEY_LEFT) {
+            sel -= 20;
+            if (sel < 0) sel = 0;
+        }
+        if (k & KEY_RIGHT) {
+            sel += 20;
+            if (sel > g_nent - 1) sel = g_nent - 1;
+        }
+
         if (sel < top) top = sel;
         if (sel >= top + 20) top = sel - 19;
 
@@ -276,7 +288,7 @@ int main(void)
             }
         }
 
-        if (k & (KEY_UP|KEY_DOWN|KEY_A|KEY_B|KEY_Y))
+        if (k & (KEY_UP|KEY_DOWN|KEY_LEFT|KEY_RIGHT|KEY_A|KEY_B|KEY_Y))
             draw_browser(cwd, sel, top);
     }
     return 0;

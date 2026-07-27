@@ -1,9 +1,11 @@
 #include <nds.h>
+#include <stdlib.h>
 #include <string.h>
 #include "video_ds.h"
 
-static uint16_t *s_fb;      /* main-engine (top) BGR555 bitmap bg */
+static uint16_t *s_fb;      /* main-engine (top) BGR555 bitmap bg (VRAM) */
 static uint16_t *s_sub_fb;  /* sub-engine (bottom) bitmap, for dual-screen */
+static uint16_t *s_back;    /* cached main-RAM back buffer for the top screen */
 static int s_bg, s_sub_bg;
 
 void vid_ds_init(void)
@@ -12,6 +14,10 @@ void vid_ds_init(void)
     vramSetBankA(VRAM_A_MAIN_BG);
     s_bg = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
     s_fb = bgGetGfxPtr(s_bg);
+    /* Convert frames into this cached main-RAM buffer (fast CPU stores), then
+     * DMA the whole frame to VRAM at once -- writing pixels straight to VRAM
+     * stalls on the 2D engine's bus and dominated the per-frame cost. */
+    if (!s_back) s_back = malloc(256 * 256 * 2);
     vid_ds_clear();
 }
 
@@ -26,7 +32,8 @@ void vid_ds_init_bottom(void)
 
 void vid_ds_clear(void)
 {
-    if (s_fb) memset(s_fb, 0, 256 * 256 * 2);
+    if (s_fb)   memset(s_fb, 0, 256 * 256 * 2);
+    if (s_back) memset(s_back, 0, 256 * 256 * 2);
 }
 
 static inline uint16_t rgb24_to_555(uint8_t r, uint8_t g, uint8_t b)
@@ -71,6 +78,8 @@ uint16_t *vid_ds_lock_top(int w, int h, int *stride)
     *stride = 256;
     return s_fb + oy * 256 + ox;
 }
+
+void vid_ds_present_top(void) { }   /* convert writes VRAM directly; no-op */
 
 void vid_ds_draw_rgb24_bottom(const uint8_t *rgb, int w, int h)
 { blit_rgb24(s_sub_fb, rgb, w, h); }

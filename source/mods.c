@@ -9,6 +9,12 @@
 #include "video_ds.h"
 #include "pbctrl.h"
 #include "sndstream.h"
+#include "modsaud.h"
+
+/* On-screen per-phase profiler: prints avg microseconds/frame for video decode,
+ * YUV->BGR555 convert, and audio decode, plus effective fps, to the bottom
+ * console (unused during MODS playback) once per second. Set to 0 to disable. */
+#define MODS_PROFILE 1
 
 /* ---- little-endian file helpers ------------------------------------- */
 static unsigned rl16(FILE *f){ int a=fgetc(f),b=fgetc(f); return (a&0xFF)|((b&0xFF)<<8); }
@@ -18,8 +24,13 @@ static unsigned rl32(FILE *f){ unsigned a=rl16(f),b=rl16(f); return a|(b<<16); }
  * be out of [0,255] before clamping. r5 holds bits 0-4, g5 bits 5-9, b5 bits
  * 10-14, each already the clamped 5-bit channel shifted into place. Verified
  * bit-identical to the arithmetic clamp8()/rgb_to_bgr555() path over the full
- * Y/chroma input space, index range [1,767] within the 1024-entry tables. */
-static uint16_t g_r5[1024], g_g5[1024], g_b5[1024];
+ * Y/chroma input space, index range [1,767] within the 1024-entry tables.
+ *
+ * Placed in DTCM (16KB zero-wait tightly-coupled RAM): the three tables are 6KB
+ * total but the ARM9 D-cache is only 4KB, so in main RAM the per-pixel triple
+ * lookup thrashed the cache every pixel -- the dominant cost of the ~16ms/frame
+ * YUV->BGR555 convert. DTCM makes every lookup a zero-miss access. */
+static uint16_t g_r5[1024] DTCM_BSS, g_g5[1024] DTCM_BSS, g_b5[1024] DTCM_BSS;
 static int g_lut_ready;
 static void build_bgr555_lut(void)
 {
@@ -41,19 +52,21 @@ static void build_bgr555_lut(void)
  * Built in ARM mode (not THUMB): this is the hottest per-frame loop. noinline
  * keeps it a standalone ARM function (else it inlines into THUMB mods_play). */
 __attribute__((target("arm"), noinline))
-static void frame_to_bgr555(const MoFrame *f, uint16_t *bgr555, int dw, int dh, int stride)
+static void frame_to_bgr555(const MoFrame *f, uint16_t *bgr555, int dw, int dh, int stride, int half)
 {
     const uint8_t *Y  = f->data[0];
     const uint8_t *P1 = f->data[1];   /* YCgCo: Cg   | YCbCr: Cb */
     const uint8_t *P2 = f->data[2];   /* YCgCo: Co   | YCbCr: Cr */
     int ls0 = f->linesize[0], ls1 = f->linesize[1], ls2 = f->linesize[2];
     int is_ycgco = !f->moflex;
+    int ystep = half ? 2 : 1;   /* half: convert even rows, duplicate to y+1 */
 
-    for (int y = 0; y < dh; y++) {
+    for (int y = 0; y < dh; y += ystep) {
         const uint8_t *yr = Y + y * ls0;
         const uint8_t *c1_row = P1 + (y >> 1) * ls1;
         const uint8_t *c2_row = P2 + (y >> 1) * ls2;
         uint16_t *d = bgr555 + (size_t)y * stride;
+        int dup = (half && y + 1 < dh);
         int x = 0;
         for (; x + 1 < dw; x += 2, d += 2) {
             int c1 = c1_row[x >> 1] - 128;
@@ -67,8 +80,10 @@ static void frame_to_bgr555(const MoFrame *f, uint16_t *bgr555, int dw, int dh, 
                 bOff = (116130 * c1) >> 16;
             }
             int y0 = yr[x], y1 = yr[x + 1];
-            d[0] = 0x8000 | g_b5[y0 + bOff + 256] | g_g5[y0 + gOff + 256] | g_r5[y0 + rOff + 256];
-            d[1] = 0x8000 | g_b5[y1 + bOff + 256] | g_g5[y1 + gOff + 256] | g_r5[y1 + rOff + 256];
+            unsigned p0 = 0x8000 | g_b5[y0 + bOff + 256] | g_g5[y0 + gOff + 256] | g_r5[y0 + rOff + 256];
+            unsigned p1 = 0x8000 | g_b5[y1 + bOff + 256] | g_g5[y1 + gOff + 256] | g_r5[y1 + rOff + 256];
+            d[0] = p0; d[1] = p1;
+            if (dup) { d[stride] = p0; d[stride + 1] = p1; }   /* line-double */
         }
         if (x < dw) {
             int c1 = c1_row[x >> 1] - 128, c2 = c2_row[x >> 1] - 128, yy = yr[x];
@@ -79,7 +94,9 @@ static void frame_to_bgr555(const MoFrame *f, uint16_t *bgr555, int dw, int dh, 
                 gOff = -((22554 * c1) >> 16) - ((46802 * c2) >> 16);
                 bOff = (116130 * c1) >> 16;
             }
-            d[0] = 0x8000 | g_b5[yy + bOff + 256] | g_g5[yy + gOff + 256] | g_r5[yy + rOff + 256];
+            unsigned p = 0x8000 | g_b5[yy + bOff + 256] | g_g5[yy + gOff + 256] | g_r5[yy + rOff + 256];
+            d[0] = p;
+            if (dup) d[stride] = p;
         }
     }
 }
@@ -144,6 +161,22 @@ static void sx_close(SxStream *s)
     memset(s, 0, sizeof(*s));
 }
 
+/* Exact audio-region start from modsenc's always-present 4-byte chunk suffix
+ * [u8 pad][u8 0][u16le asize]: the audio (incl. any keyframe skip word) begins
+ * at size-4-pad-asize -- i.e. the video decoder-stop offset (`vfield`). This is
+ * exact regardless of any drift between our decoder's consumed-byte count and
+ * the encoder's ceil(mb_bits/16)*2, which is what silences the strict FastAudio
+ * path. Returns -1 if the suffix doesn't validate (older/loose files). */
+static int chunk_audio_start(const uint8_t *chunk, int size)
+{
+    if (size < 4) return -1;
+    int asize = chunk[size - 2] | (chunk[size - 1] << 8);
+    int pad   = chunk[size - 4];
+    if (chunk[size - 3] != 0 || pad > 3 || asize <= 0 || asize + pad + 4 > size)
+        return -1;
+    return size - 4 - pad - asize;
+}
+
 int mods_play(const char *path)
 {
     FILE *fp = fopen(path, "rb");
@@ -193,8 +226,14 @@ int mods_play(const char *path)
     if (acodec == 1 && achan >= 1 && achan <= 2 && arate > 0 && acodec_info_off > 0)
         sx_on = (sx_open(&sx, fp, acodec_info_off, (int)achan, (int)arate) == 0);
 
+    /* ---- embedded FastAudio(2)/IMA-ADPCM(3)/PCM16(4): stream inline too ---- */
+    MaStream ma; int ma_on = 0;
+    if (!sx_on && (acodec == 2 || acodec == 3 || acodec == 4) &&
+        achan >= 1 && achan <= 2 && arate > 0)
+        ma_on = (ma_open(&ma, (int)acodec, (int)achan, (int)arate) == 0);
+
     MobiDecoder *dec = mobi_open(cw, ch);
-    if (!dec) { if (sx_on) sx_close(&sx); fclose(fp); return -1; }
+    if (!dec) { if (sx_on) sx_close(&sx); if (ma_on) ma_close(&ma); fclose(fp); return -1; }
 
     /* First frame offset lives in the keyframe table: [u32 frame_no][u32 off]. */
     fseek(fp, kf_table_off + 4, SEEK_SET);
@@ -212,8 +251,14 @@ int mods_play(const char *path)
     if (!g_lut_ready) build_bgr555_lut();
     vid_ds_clear();
 
-    PbCtrl ctrl; pb_init(&ctrl, nframes);
+    PbCtrl ctrl;
+    if (sx_on || ma_on) pb_init_audio(&ctrl, nframes, (int)arate);
+    else                pb_init(&ctrl, nframes);
     int stop = 0, unsupported = 0;
+#if MODS_PROFILE
+    u32 pf_dec = 0, pf_cvt = 0, pf_aud = 0, pf_max = 0; int pf_n = 0;
+    u32 pf_wall = cpuGetTiming();
+#endif
     for (unsigned i = 0; i < nframes && !stop; i++) {
         long pos = ftell(fp);
         if (frame_data_end && pos >= frame_data_end) break;
@@ -235,26 +280,72 @@ int mods_play(const char *path)
         }
         if (fread(chunk, 1, size, fp) != size) break;
 
+        /* Advance the frame deadline; `skip` means we're out of slack. */
+        int skip = pb_begin(&ctrl, (int)i, vpf);
+
+        /* VIDEO: ALWAYS decode -- every MODS P-frame references the previous
+         * frame, so skipping a decode breaks the chain until the next keyframe
+         * and, on sparse-keyframe clips, the picture would freeze for good.
+         * Only the (still costly) BGR555 convert + display is dropped when
+         * we're behind, so the picture frame-drops instead of freezing. */
+#if MODS_PROFILE
+        u32 pt0 = cpuGetTiming();
+#endif
         MoFrame *out = NULL;
-        /* Feed the whole chunk; the MobiClip decoder stops after the video
-         * bitstream and ignores any embedded audio tail. */
         if (mobi_decode(dec, chunk, size, &out) < 0 || !out) {
             unsupported = 1;
             break;
         }
-
-        /* YUV -> BGR555 straight into the top-screen framebuffer (no RGB24). */
-        {
+#if MODS_PROFILE
+        u32 pt1 = cpuGetTiming();
+#endif
+        if (!skip) {
             int stride;
             uint16_t *fb = vid_ds_lock_top(dw, dh, &stride);
-            if (fb) frame_to_bgr555(out, fb, dw, dh, stride);
+            if (fb) frame_to_bgr555(out, fb, dw, dh, stride, ctrl.half_res);
+        }
+#if MODS_PROFILE
+        u32 pt2 = cpuGetTiming();
+#endif
+
+        /* AUDIO: stream this frame's tail. Prefer the EXACT audio offset from
+         * the chunk suffix (decode-independent, and precise enough for the
+         * strict FastAudio path); fall back to the decoder's consumed-byte count
+         * for older files that lack the suffix. word&0x3FFF is the per-frame
+         * audio block/period count; out->key_frame is the reprime flag. */
+        if (sx_on || ma_on) {
+            int aoff = chunk_audio_start(chunk, (int)size);
+            if (aoff < 0) aoff = mobi_consumed_bytes(dec);
+            if (sx_on) sx_frame(&sx, chunk, (int)size, aoff, out->key_frame, word & 0x3FFF);
+            else       ma_frame(&ma, chunk, (int)size, aoff, out->key_frame, word & 0x3FFF);
         }
 
-        /* decode + stream this frame's SX audio before pacing the frame */
-        if (sx_on)
-            sx_frame(&sx, chunk, (int)size, mobi_consumed_bytes(dec), out->key_frame, word & 0x3FFF);
+#if MODS_PROFILE
+        u32 pt3 = cpuGetTiming();
+        u32 pf_frame = pt3 - pt0;
+        pf_dec += pt1 - pt0; pf_cvt += pt2 - pt1; pf_aud += pt3 - pt2; pf_n++;
+        if (pf_frame > pf_max) pf_max = pf_frame;
+        if (pf_n >= 30) {
+            u32 wall = cpuGetTiming() - pf_wall;
+            unsigned ud = (unsigned)((u64)pf_dec * 1000000 / BUS_CLOCK / pf_n);
+            unsigned uc = (unsigned)((u64)pf_cvt * 1000000 / BUS_CLOCK / pf_n);
+            unsigned ua = (unsigned)((u64)pf_aud * 1000000 / BUS_CLOCK / pf_n);
+            unsigned umax = (unsigned)((u64)pf_max * 1000000 / BUS_CLOCK);
+            unsigned fx10 = wall ? (unsigned)((u64)pf_n * 10 * BUS_CLOCK / wall) : 0;
+            iprintf("\x1b[17;0H"
+                    "dec %5u us  cvt %5u us \n"
+                    "aud %5u us  fps %2u.%1u   \n"
+                    "peakframe %6u us       \n"
+                    "abuf %6ld /131072 samp  \n"
+                    "budget/frame ~33333 us  ",
+                    ud, uc, ua, fx10 / 10, fx10 % 10, umax,
+                    pb_buffered(&ctrl));
+            pf_dec = pf_cvt = pf_aud = 0; pf_max = 0; pf_n = 0;
+            pf_wall = cpuGetTiming();
+        }
+#endif
 
-        pb_wait(&ctrl, (int)i, vpf);
+        pb_wait(&ctrl);
         if (ctrl.stop) stop = 1;
 
         /* LEFT/RIGHT: jump to the previous/next keyframe (intra, so no decoder
@@ -269,7 +360,8 @@ int mods_play(const char *path)
             i = kf_frame[ki] - 1;               /* for-loop i++ lands on kf_frame[ki] */
             /* the keyframe's first AFrame is intra (self-resets the SX state),
              * so just drop the buffered audio and let it refill from here. */
-            if (sx_on) snd_stream_flush();
+            if (sx_on || ma_on) snd_stream_flush();
+            if (ma_on) ma_reprime(&ma);   /* ADPCM must re-apply its state primer */
         }
     }
 
@@ -279,6 +371,7 @@ int mods_play(const char *path)
     }
 
     if (sx_on) sx_close(&sx);
+    if (ma_on) ma_close(&ma);
     free(kf_frame); free(kf_off);
     free(chunk);
     mobi_close(dec);

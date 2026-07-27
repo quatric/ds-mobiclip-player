@@ -1,4 +1,4 @@
-dpg.o: /Users/larsen/Mobiflip-DS/source/dpg.c \
+modsaud.o: /Users/larsen/Mobiflip-DS/source/modsaud.c \
  /opt/devkitpro/libnds/include/nds.h \
  /opt/devkitpro/calico/include/calico.h \
  /opt/devkitpro/calico/include/calico/types.h \
@@ -112,9 +112,8 @@ dpg.o: /Users/larsen/Mobiflip-DS/source/dpg.c \
  /opt/devkitpro/libnds/include/nds/arm9/trig_lut.h \
  /opt/devkitpro/libnds/include/nds/arm9/video.h \
  /opt/devkitpro/libnds/include/nds/arm9/videoGL.h \
- /Users/larsen/Mobiflip-DS/source/dpg.h \
- /Users/larsen/Mobiflip-DS/source/pl_mpeg.h \
- /Users/larsen/Mobiflip-DS/source/video_ds.h
+ /Users/larsen/Mobiflip-DS/source/modsaud.h \
+ /Users/larsen/Mobiflip-DS/source/sndstream.h
 /opt/devkitpro/libnds/include/nds.h:
 /opt/devkitpro/calico/include/calico.h:
 /opt/devkitpro/calico/include/calico/types.h:
@@ -228,6 +227,5 @@ dpg.o: /Users/larsen/Mobiflip-DS/source/dpg.c \
 /opt/devkitpro/libnds/include/nds/arm9/trig_lut.h:
 /opt/devkitpro/libnds/include/nds/arm9/video.h:
 /opt/devkitpro/libnds/include/nds/arm9/videoGL.h:
-/Users/larsen/Mobiflip-DS/source/dpg.h:
-/Users/larsen/Mobiflip-DS/source/pl_mpeg.h:
-/Users/larsen/Mobiflip-DS/source/video_ds.h:
+/Users/larsen/Mobiflip-DS/source/modsaud.h:
+/Users/larsen/Mobiflip-DS/source/sndstream.h:

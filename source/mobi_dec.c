@@ -842,7 +842,7 @@ static int predict_motion(MobiDecoder *s, int width, int height, int index,
             switch (method) {
             case 0:
                 for (int y = 0; y < height; y++) {
-                    for (int x = 0; x < width; x++) dst[x] = src[x];
+                    memcpy(dst, src, width);   /* full-pel: word-copied block */
                     dst += dst_linesize; src += src_linesize;
                 }
                 break;

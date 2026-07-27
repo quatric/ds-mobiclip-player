@@ -72,7 +72,10 @@ static void unpack_pulse_values(int mode, const uint16_t *pulse_data, int *out, 
     *out_qty = n;
 }
 
-/* Decode one 128-sample AFrame into out[] (contiguous mono). 0 ok, -1 error. */
+/* Decode one 128-sample AFrame into out[] (contiguous mono). 0 ok, -1 error.
+ * Built in ARM mode (not THUMB): the LPC-synth inner loop's 32x32->64 products
+ * emit a single SMULL in ARM, but call the slow __aeabi_lmul in THUMB. */
+__attribute__((target("arm")))
 static int decode_aframe(VxAudio *s, BitReader *gb, int16_t *out)
 {
     int word1, word2;
@@ -135,12 +138,11 @@ static int decode_aframe(VxAudio *s, BitReader *gb, int16_t *out)
         memset(pulses, 0, sizeof(pulses));
     }
 
-    for (int i = 0; i < AFRAME_SAMPLES; i++) {
-        int diff = i - pulse_start_position;
-        if (diff >= 0 && diff % distance == 0) {
-            int idx = diff / distance;
-            if (idx < pulse_qty) pulses[i] += pulse_values[idx] * scale;
-        }
+    /* Pulses land only at pulse_start_position + idx*distance; step those
+     * directly instead of a per-sample modulo (avoids __aeabi_idivmod x128). */
+    for (int idx = 0; idx < pulse_qty; idx++) {
+        int i = pulse_start_position + idx * distance;
+        if (i >= 0 && i < AFRAME_SAMPLES) pulses[i] += pulse_values[idx] * scale;
     }
 
     /* prev_sample_influence: recursive lattice transform of lpc_filter */

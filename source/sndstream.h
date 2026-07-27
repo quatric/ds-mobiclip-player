@@ -18,6 +18,13 @@ void snd_stream_start(int rate);
 /* Append `n` mono int16 samples to the ring. */
 void snd_stream_push(const int16_t *samples, int n);
 
+/* Total mono samples pushed so far (monotonic; resets to 0 on flush/start). */
+int snd_stream_pos(void);
+/* The lead cushion (samples) buffered before playback auto-starts. */
+int snd_stream_lead(void);
+/* Nonzero once playback has actually started (lead reached). */
+int snd_stream_playing(void);
+
 /* Drop everything buffered and restart the lead (used on seek). */
 void snd_stream_flush(void);
 

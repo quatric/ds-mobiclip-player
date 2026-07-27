@@ -36,4 +36,8 @@ void vid_ds_draw_bgr555(const uint16_t *px, int w, int h);
  * up or the image doesn't fit without scaling. */
 uint16_t *vid_ds_lock_top(int w, int h, int *stride);
 
+/* Push the back buffer written via vid_ds_lock_top to the screen (DMA to VRAM).
+ * Call once after filling the frame. */
+void vid_ds_present_top(void);
+
 #endif

@@ -141,6 +141,11 @@ int rvid_play(const char *path)
     PbCtrl ctrl; pb_init(&ctrl, (int)h.frames);
     int stop = 0;
     for (uint32_t i = 0; i < h.frames && !stop; i++) {
+        /* Advance the deadline; drop the display work if behind so the video
+         * stays paced to real time (and thus in sync with the PCM audio, which
+         * plays once from frame 0 at the hardware rate). */
+        int skip = pb_begin(&ctrl, (int)i, vpf);
+
         fseek(fp, offs[i], SEEK_SET);
         if (compressed && sizes[i] != (uint32_t)frame_bytes) {
             uint32_t sz = sizes[i];
@@ -151,15 +156,17 @@ int rvid_play(const char *path)
             if (fread(frame, 1, frame_bytes, fp) != (size_t)frame_bytes) break;
         }
 
-        if (h.bmpMode == 2) {                    /* RGB565 -> RGB555 */
-            for (int p = 0; p < frame_px; p++) {
-                uint16_t v = frame[p];
-                frame[p] = ((v & 0xFFC0) >> 1) | (v & 0x1F);
+        if (!skip) {
+            if (h.bmpMode == 2) {                /* RGB565 -> RGB555 */
+                for (int p = 0; p < frame_px; p++) {
+                    uint16_t v = frame[p];
+                    frame[p] = ((v & 0xFFC0) >> 1) | (v & 0x1F);
+                }
             }
+            vid_ds_draw_bgr555(frame, w, hgt);
         }
-        vid_ds_draw_bgr555(frame, w, hgt);
 
-        pb_wait(&ctrl, (int)i, vpf);
+        pb_wait(&ctrl);
         if (ctrl.stop) stop = 1;
     }
 

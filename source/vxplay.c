@@ -87,9 +87,13 @@ int vx_play(const char *path)
         if (payload > cap){ uint8_t *nb=realloc(chunk,payload); if(!nb) break; chunk=nb; cap=payload; }
         if ((int)fread(chunk,1,payload,fp)!=payload) break;
 
+        /* Advance the deadline; drop the draw (not the decode/audio) if behind
+         * so the streamed audio keeps real time. */
+        int skip = pb_begin(&ctrl, (int)i, vpf);
+
         const uint8_t *rgb = vx_decode(dec, chunk, payload);
         if (!rgb){ bad=1; break; }
-        vid_ds_draw_rgb24(rgb, width, height);
+        if (!skip) vid_ds_draw_rgb24(rgb, width, height);
 
         /* AFrames follow the video bits in the same bswapped stream, on the
          * next 16-bit word boundary. Decode + stream them (mono, 128/AFrame). */
@@ -104,7 +108,7 @@ int vx_play(const char *path)
             }
         }
 
-        pb_wait(&ctrl, (int)i, vpf);
+        pb_wait(&ctrl);
         if (ctrl.stop) stop = 1;
     }
 

@@ -1,12 +1,24 @@
 /* Shared playback controls for the Mobiflip-DS players.
  *
- * Centralises per-frame housekeeping: pacing (vblank wait) and the shortcuts:
+ * Centralises per-frame housekeeping: real-time pacing and the shortcuts:
  *   A         pause / resume
  *   B / START stop
  *   X         swap the video to the other screen
  *   LEFT/RIGHT skip to the previous/next keyframe (players that support seeking
  *             read seek_delta and clear it)
- * Each player calls pb_wait() once per displayed frame. */
+ *
+ * Pacing is AUDIO-MASTER frame-dropping. Each frame the player calls:
+ *   int skip = pb_begin(&c, i, vpf);   // advance deadline; are we behind?
+ *   ... decode (always) ...
+ *   if (!skip) ... convert + draw ...  // drop the costly video work if behind
+ *   ... push this frame's audio (always) ...
+ *   pb_wait(&c);                       // sleep out any remaining slack + input
+ *
+ * The streaming audio ring is filled from the same per-frame loop, so if the
+ * video work (decode + YUV->RGB convert) overruns the frame period the ring
+ * starves and the hardware laps it (audio loops/stutters) while the video
+ * plays in slow motion. Skipping the convert on catch-up frames keeps the
+ * loop — and thus the audio push — at real time; video just drops frames. */
 #ifndef PBCTRL_H
 #define PBCTRL_H
 
@@ -16,12 +28,40 @@ typedef struct {
     int stop;        /* B/START pressed */
     int paused;      /* A toggles; pb_wait holds the frame while set */
     int seek_delta;  /* -1/+1 from LEFT/RIGHT; player consumes + clears it */
+    int skipped;     /* consecutive dropped-render frames (internal) */
+    int half_res;    /* Y toggles: half-vertical-res convert (faster, softer) */
+
+    /* Audio-master clock (pb_init_audio): pace the loop off the streaming ring
+     * so video tracks the true audio sample rate instead of a rounded vpf. */
+    int audio_mode;  /* 1 = clock off snd_stream, 0 = vpf deadline */
+    int arate;       /* audio sample rate (Hz) */
+    int started;     /* playback has begun (lead reached) */
+    long base;       /* snd_stream_pos() at the instant t0 was captured */
+    unsigned t0;     /* cpuGetTiming() when playback started */
 } PbCtrl;
 
 void pb_init(PbCtrl *c, int total_frames);
 
-/* Wait `vpf` vblanks for frame `cur`, polling input (holding while paused).
- * Returns early on stop/seek. */
-void pb_wait(PbCtrl *c, int cur, int vpf);
+/* Like pb_init, but pace the frame loop off the streaming audio ring at
+ * `arate` Hz (audio is the master clock). Video follows real audio time, so it
+ * can never drift out of sync or lap the ring. Falls back to running as fast as
+ * decode allows (skipping the convert) whenever the ring is close to draining. */
+void pb_init_audio(PbCtrl *c, int total_frames, int arate);
+
+/* Call at the very top of each frame's work. Advances the frame deadline by
+ * one `vpf`-vblank period (dropping debt if we've fallen >1 frame behind) and
+ * returns nonzero if there's no slack left before the deadline — i.e. the
+ * caller should SKIP the expensive video convert/draw this frame so audio
+ * stays real-time. At most a few consecutive renders are dropped before one is
+ * forced, so the picture keeps updating even on a chronically slow decode. */
+int pb_begin(PbCtrl *c, int cur, int vpf);
+
+/* Call after the frame's work. Sleeps out any time remaining to the deadline
+ * and polls input (holding while paused). Returns early on stop/seek. */
+void pb_wait(PbCtrl *c);
+
+/* Debug: estimated samples buffered ahead of the audio consumer (0 if not in
+ * audio-clock mode or not yet started). Watch for ring-overrun drift. */
+long pb_buffered(PbCtrl *c);
 
 #endif

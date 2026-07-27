@@ -118,7 +118,8 @@ mods.o: /Users/larsen/Mobiflip-DS/source/mods.c \
  /Users/larsen/Mobiflip-DS/source/mobi_bits.h \
  /Users/larsen/Mobiflip-DS/source/video_ds.h \
  /Users/larsen/Mobiflip-DS/source/pbctrl.h \
- /Users/larsen/Mobiflip-DS/source/sndstream.h
+ /Users/larsen/Mobiflip-DS/source/sndstream.h \
+ /Users/larsen/Mobiflip-DS/source/modsaud.h
 /opt/devkitpro/libnds/include/nds.h:
 /opt/devkitpro/calico/include/calico.h:
 /opt/devkitpro/calico/include/calico/types.h:
@@ -239,3 +240,4 @@ mods.o: /Users/larsen/Mobiflip-DS/source/mods.c \
 /Users/larsen/Mobiflip-DS/source/video_ds.h:
 /Users/larsen/Mobiflip-DS/source/pbctrl.h:
 /Users/larsen/Mobiflip-DS/source/sndstream.h:
+/Users/larsen/Mobiflip-DS/source/modsaud.h:
