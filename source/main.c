@@ -29,25 +29,30 @@ static Kind kind_of(const char *name)
     const char *dot = strrchr(name, '.');
     if (!dot) return K_NONE;
     char e[8] = {0};
-    for (int i = 0; i < 6 && dot[1+i]; i++) e[i] = tolower((unsigned char)dot[1+i]);
-    if (!strcmp(e, "ppm"))  return K_PPM;
+    for (int i = 0; i < 6 && dot[1 + i]; i++)
+        e[i] = tolower((unsigned char)dot[1 + i]);
+    if (!strcmp(e, "ppm")) return K_PPM;
     /* KWZ is 3DS-only (320x240, too big for the DS); not offered here. */
     if (!strcmp(e, "mods")) return K_MODS;
-    if (!strcmp(e, "dpg"))  return K_DPG;
+    if (!strcmp(e, "dpg")) return K_DPG;
     if (!strcmp(e, "rvid")) return K_RVID;
-    if (!strcmp(e, "fv"))   return K_FV;
-    if (!strcmp(e, "vx"))   return K_VX;
+    if (!strcmp(e, "fv")) return K_FV;
+    if (!strcmp(e, "vx")) return K_VX;
     return K_NONE;
 }
 
 /* ---- audio: play a decoded mono int16 buffer as one hardware sample --- */
 static int16_t *s_bgm;
-static int       s_bgm_handle = -1;
+static int s_bgm_handle = -1;
 
 static void bgm_stop(void)
 {
-    if (s_bgm_handle >= 0) { soundKill(s_bgm_handle); s_bgm_handle = -1; }
-    free(s_bgm); s_bgm = NULL;
+    if (s_bgm_handle >= 0) {
+        soundKill(s_bgm_handle);
+        s_bgm_handle = -1;
+    }
+    free(s_bgm);
+    s_bgm = NULL;
 }
 
 /* Play a buffer we do NOT own (freed by its owner, e.g. the Flipnote). */
@@ -55,8 +60,7 @@ static void bgm_play_ref(const int16_t *pcm, int samples, int rate, bool loop)
 {
     bgm_stop();
     DC_FlushRange((void *)pcm, samples * 2);
-    s_bgm_handle = soundPlaySample((void *)pcm, SoundFormat_16Bit, samples * 2,
-                                   rate, 100, 64, loop, 0);
+    s_bgm_handle = soundPlaySample((void *)pcm, SoundFormat_16Bit, samples * 2, rate, 100, 64, loop, 0);
 }
 
 /* ---- Flipnote (PPM/KWZ) playback ------------------------------------ */
@@ -81,7 +85,8 @@ static void play_flipnote(const char *path)
     }
 
     vid_ds_clear();
-    PbCtrl ctrl; pb_init(&ctrl, nframes);
+    PbCtrl ctrl;
+    pb_init(&ctrl, nframes);
     bool running = true;
     while (running) {
         flip_reset(f);
@@ -121,32 +126,40 @@ static void play_file(const char *path, Kind k)
     case K_DPG:
     case K_FV:
         iprintf("\n  (decoder not wired yet)\n");
-        for (int i = 0; i < 90; i++) { swiWaitForVBlank(); scanKeys(); if (keysDown()&KEY_B) break; }
+        for (int i = 0; i < 90; i++) {
+            swiWaitForVBlank();
+            scanKeys();
+            if (keysDown() & KEY_B) break;
+        }
         break;
-    default: break;
+    default:
+        break;
     }
 }
 
 /* ---- text browser --------------------------------------------------- */
 #define MAX_ENT 512
-typedef struct { char name[256]; int is_dir; Kind kind; } Entry;
+typedef struct {
+    char name[256];
+    int is_dir;
+    Kind kind;
+} Entry;
 static Entry g_ent[MAX_ENT];
-static int   g_nent;
+static int g_nent;
 
 /* dual-screen: after a video with Y pressed, pick a 2nd for the other screen */
 static char dual_first[768];
-static int  dual_pending;
+static int dual_pending;
 
 static void make_full(const char *cwd, const char *name, char *out, int outsz)
 {
-    snprintf(out, outsz, "%s%s%s",
-             cwd, cwd[strlen(cwd)-1] == '/' ? "" : "/", name);
+    snprintf(out, outsz, "%s%s%s", cwd, cwd[strlen(cwd) - 1] == '/' ? "" : "/", name);
 }
 
 static int ent_cmp(const void *a, const void *b)
 {
     const Entry *x = a, *y = b;
-    if (x->is_dir != y->is_dir) return y->is_dir - x->is_dir;  /* dirs first */
+    if (x->is_dir != y->is_dir) return y->is_dir - x->is_dir; /* dirs first */
     return strcasecmp(x->name, y->name);
 }
 
@@ -157,13 +170,13 @@ static void scan_dir(const char *path)
     if (!d) return;
     struct dirent *de;
     while ((de = readdir(d)) && g_nent < MAX_ENT) {
-        if (de->d_name[0] == '.' && strcmp(de->d_name, "..")) continue;  /* hide dotfiles */
+        if (de->d_name[0] == '.' && strcmp(de->d_name, "..")) continue; /* hide dotfiles */
         int isdir = (de->d_type == DT_DIR);
         Kind k = isdir ? K_NONE : kind_of(de->d_name);
         if (!isdir && k == K_NONE && strcmp(de->d_name, "..")) continue;
         Entry *e = &g_ent[g_nent++];
         strncpy(e->name, de->d_name, sizeof(e->name) - 1);
-        e->name[sizeof(e->name)-1] = 0;
+        e->name[sizeof(e->name) - 1] = 0;
         e->is_dir = isdir;
         e->kind = k;
     }
@@ -174,10 +187,22 @@ static void scan_dir(const char *path)
 static const char *kind_tag(Kind k)
 {
     switch (k) {
-    case K_PPM: return "PPM"; case K_KWZ: return "KWZ"; case K_MODS: return "MODS";
-    case K_DPG: return "DPG"; case K_RVID: return "RVID"; case K_FV: return "FV";
-    case K_VX: return "VX";
-    default: return "";
+    case K_PPM:
+        return "PPM";
+    case K_KWZ:
+        return "KWZ";
+    case K_MODS:
+        return "MODS";
+    case K_DPG:
+        return "DPG";
+    case K_RVID:
+        return "RVID";
+    case K_FV:
+        return "FV";
+    case K_VX:
+        return "VX";
+    default:
+        return "";
     }
 }
 
@@ -212,7 +237,11 @@ int main(void)
 
     if (!fatInitDefault()) {
         iprintf("\n  SD/FAT mount failed.\n");
-        while (1) { swiWaitForVBlank(); scanKeys(); if (keysDown()&KEY_START) return 0; }
+        while (1) {
+            swiWaitForVBlank();
+            scanKeys();
+            if (keysDown() & KEY_START) return 0;
+        }
     }
 
     char cwd[512] = "/";
@@ -226,8 +255,12 @@ int main(void)
         int k = keysDown();
         if (k & KEY_START) break;
 
-        if (k & KEY_UP)   { if (sel > 0) sel--; }
-        if (k & KEY_DOWN) { if (sel < g_nent - 1) sel++; }
+        if (k & KEY_UP) {
+            if (sel > 0) sel--;
+        }
+        if (k & KEY_DOWN) {
+            if (sel < g_nent - 1) sel++;
+        }
 
         /* LEFT/RIGHT: page up/down through the file list by a full screen. */
         if (k & KEY_LEFT) {
@@ -244,12 +277,16 @@ int main(void)
 
         if (k & KEY_B) {
             if (dual_pending) {
-                dual_pending = 0;   /* cancel dual selection, stay put */
+                dual_pending = 0; /* cancel dual selection, stay put */
             } else {
                 char *slash = strrchr(cwd, '/');
-                if (slash && slash != cwd) *slash = 0;
-                else strcpy(cwd, "/");
-                scan_dir(cwd); sel = 0; top = 0;
+                if (slash && slash != cwd)
+                    *slash = 0;
+                else
+                    strcpy(cwd, "/");
+                scan_dir(cwd);
+                sel = 0;
+                top = 0;
             }
         }
 
@@ -267,29 +304,33 @@ int main(void)
             if (e->is_dir || !strcmp(e->name, "..")) {
                 if (!strcmp(e->name, "..")) {
                     char *slash = strrchr(cwd, '/');
-                    if (slash && slash != cwd) *slash = 0; else strcpy(cwd, "/");
+                    if (slash && slash != cwd)
+                        *slash = 0;
+                    else
+                        strcpy(cwd, "/");
                 } else {
                     int n = strlen(cwd);
                     if (n > 1) strcat(cwd, "/");
                     strcat(cwd, e->name);
                 }
-                scan_dir(cwd); sel = 0; top = 0;
+                scan_dir(cwd);
+                sel = 0;
+                top = 0;
             } else {
                 char full[768];
                 make_full(cwd, e->name, full, sizeof(full));
                 if (dual_pending) {
-                    dual_play(dual_first, full);   /* top = dual_first, bottom = full */
+                    dual_play(dual_first, full); /* top = dual_first, bottom = full */
                     dual_pending = 0;
-                    consoleDemoInit();   /* dual_play took over the bottom screen */
+                    consoleDemoInit(); /* dual_play took over the bottom screen */
                 } else {
                     play_file(full, e->kind);
                 }
-                lcdMainOnTop();     /* undo any screen swap before returning to browser */
+                lcdMainOnTop(); /* undo any screen swap before returning to browser */
             }
         }
 
-        if (k & (KEY_UP|KEY_DOWN|KEY_LEFT|KEY_RIGHT|KEY_A|KEY_B|KEY_Y))
-            draw_browser(cwd, sel, top);
+        if (k & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B | KEY_Y)) draw_browser(cwd, sel, top);
     }
     return 0;
 }

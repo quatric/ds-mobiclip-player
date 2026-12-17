@@ -3,9 +3,9 @@
 #include <string.h>
 #include "video_ds.h"
 
-static uint16_t *s_fb;      /* main-engine (top) BGR555 bitmap bg (VRAM) */
-static uint16_t *s_sub_fb;  /* sub-engine (bottom) bitmap, for dual-screen */
-static uint16_t *s_back;    /* cached main-RAM back buffer for the top screen */
+static uint16_t *s_fb;     /* main-engine (top) BGR555 bitmap bg (VRAM) */
+static uint16_t *s_sub_fb; /* sub-engine (bottom) bitmap, for dual-screen */
+static uint16_t *s_back;   /* cached main-RAM back buffer for the top screen */
 static int s_bg, s_sub_bg;
 
 void vid_ds_init(void)
@@ -32,7 +32,7 @@ void vid_ds_init_bottom(void)
 
 void vid_ds_clear(void)
 {
-    if (s_fb)   memset(s_fb, 0, 256 * 256 * 2);
+    if (s_fb) memset(s_fb, 0, 256 * 256 * 2);
     if (s_back) memset(s_back, 0, 256 * 256 * 2);
 }
 
@@ -55,7 +55,10 @@ static void blit_rgb24(uint16_t *fb, const uint8_t *rgb, int w, int h)
         return;
     }
     int dw = VID_DS_W, dh = VID_DS_H;
-    if (w * dh > h * dw) dh = (h * dw) / w; else dw = (w * dh) / h;
+    if (w * dh > h * dw)
+        dh = (h * dw) / w;
+    else
+        dw = (w * dh) / h;
     int ox = (VID_DS_W - dw) / 2, oy = (VID_DS_H - dh) / 2;
     for (int y = 0; y < dh; y++) {
         int sy = y * h / dh;
@@ -69,7 +72,9 @@ static void blit_rgb24(uint16_t *fb, const uint8_t *rgb, int w, int h)
 }
 
 void vid_ds_draw_rgb24(const uint8_t *rgb, int w, int h)
-{ blit_rgb24(s_fb, rgb, w, h); }
+{
+    blit_rgb24(s_fb, rgb, w, h);
+}
 
 uint16_t *vid_ds_lock_top(int w, int h, int *stride)
 {
@@ -79,10 +84,12 @@ uint16_t *vid_ds_lock_top(int w, int h, int *stride)
     return s_fb + oy * 256 + ox;
 }
 
-void vid_ds_present_top(void) { }   /* convert writes VRAM directly; no-op */
+void vid_ds_present_top(void) {} /* convert writes VRAM directly; no-op */
 
 void vid_ds_draw_rgb24_bottom(const uint8_t *rgb, int w, int h)
-{ blit_rgb24(s_sub_fb, rgb, w, h); }
+{
+    blit_rgb24(s_sub_fb, rgb, w, h);
+}
 
 void vid_ds_draw_bgr555(const uint16_t *px, int w, int h)
 {

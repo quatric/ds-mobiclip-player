@@ -17,7 +17,7 @@
  * still couldn't keep up on MODS/VX, so the ring got lapped (audio looped ~3x).
  * Dropping the convert on catch-up frames is what actually keeps audio real. */
 
-#define MAX_SKIP 3        /* force a render after this many dropped frames */
+#define MAX_SKIP 3 /* force a render after this many dropped frames */
 
 static u32 s_deadline;
 
@@ -119,12 +119,11 @@ int pb_begin(PbCtrl *c, int cur, int vpf)
     }
 
     u32 now = cpuGetTiming();
-    u32 period = (u32)(((u64)vpf * BUS_CLOCK) / 60);   /* frame period in ticks */
+    u32 period = (u32)(((u64)vpf * BUS_CLOCK) / 60); /* frame period in ticks */
     s_deadline += period;
     /* Fell more than a frame behind: drop the debt so we don't fast-forward to
      * "catch up" once decode speeds back up. */
-    if ((s32)(now - s_deadline) > (s32)period)
-        s_deadline = now;
+    if ((s32)(now - s_deadline) > (s32)period) s_deadline = now;
 
     /* Behind the deadline with no slack -> tell the caller to skip the costly
      * video convert this frame. Force a render every MAX_SKIP frames so the
@@ -144,7 +143,7 @@ static void handle(PbCtrl *c, int k)
     if (k & KEY_Y) c->half_res = !c->half_res;
     if (k & KEY_X) lcdSwap();
     if (k & (KEY_B | KEY_START)) c->stop = 1;
-    if (k & KEY_LEFT)  c->seek_delta = -1;
+    if (k & KEY_LEFT) c->seek_delta = -1;
     if (k & KEY_RIGHT) c->seek_delta = +1;
 }
 
@@ -159,8 +158,8 @@ void pb_wait(PbCtrl *c)
                 scanKeys();
                 handle(c, keysDown());
             }
-            s_deadline = cpuGetTiming();   /* resync clock after unpausing */
-            if (c->audio_mode) {           /* re-latch the audio clock too */
+            s_deadline = cpuGetTiming(); /* resync clock after unpausing */
+            if (c->audio_mode) {         /* re-latch the audio clock too */
                 c->t0 = cpuGetTiming();
                 c->base = snd_stream_pos();
                 c->skipped = 0;
@@ -176,7 +175,7 @@ void pb_wait(PbCtrl *c)
             swiWaitForVBlank();
             continue;
         }
-        if ((s32)(cpuGetTiming() - s_deadline) >= 0) return;   /* deadline met/passed */
+        if ((s32)(cpuGetTiming() - s_deadline) >= 0) return; /* deadline met/passed */
         swiWaitForVBlank();
     }
 }

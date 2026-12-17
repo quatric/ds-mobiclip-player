@@ -20,14 +20,14 @@ typedef struct Flipnote Flipnote;
 
 /* Returns NULL if the file isn't a PPM/KWZ Flipnote. */
 Flipnote *flip_open(const char *path);
-void      flip_close(Flipnote *f);
+void flip_close(Flipnote *f);
 
-FlipKind  flip_kind(Flipnote *f);
-int       flip_width(Flipnote *f);
-int       flip_height(Flipnote *f);
-int       flip_frame_count(Flipnote *f);
-int       flip_fps_num(Flipnote *f);   /* framerate = num/den */
-int       flip_fps_den(Flipnote *f);
+FlipKind flip_kind(Flipnote *f);
+int flip_width(Flipnote *f);
+int flip_height(Flipnote *f);
+int flip_frame_count(Flipnote *f);
+int flip_fps_num(Flipnote *f); /* framerate = num/den */
+int flip_fps_den(Flipnote *f);
 
 /* Decode frame `index` (must be the next sequential frame); returns a pointer
  * to an internal width*height*3 RGB24 buffer, or NULL on error. */
@@ -40,8 +40,8 @@ void flip_reset(Flipnote *f);
  * the ffmpeg ppmflipdec.c / kwzdec.c pipeline. The buffer is owned by the
  * Flipnote and freed by flip_close(); the player plays it looped alongside the
  * looping video. Returns 0 rate / NULL data when the note has no audio. */
-int             flip_audio_rate(Flipnote *f);     /* master rate, 0 if silent */
-int             flip_audio_samples(Flipnote *f);  /* mono int16 sample count   */
-const int16_t  *flip_audio_data(Flipnote *f);
+int flip_audio_rate(Flipnote *f);    /* master rate, 0 if silent */
+int flip_audio_samples(Flipnote *f); /* mono int16 sample count   */
+const int16_t *flip_audio_data(Flipnote *f);
 
 #endif
