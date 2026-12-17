@@ -16,7 +16,7 @@ typedef struct VXDecoder VXDecoder;
 
 /* width/height must be multiples of 16. quantizer from the container header. */
 VXDecoder *vx_open(int width, int height, int quantizer);
-void       vx_close(VXDecoder *d);
+void vx_close(VXDecoder *d);
 
 /* Decode one frame payload (raw, pre-bswap). Returns a pointer to an internal
  * width*height*3 RGB24 buffer valid until the next call, or NULL on error. */

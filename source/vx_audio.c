@@ -7,17 +7,32 @@
 
 #define AFRAME_SAMPLES VXA_AFRAME_SAMPLES
 
-static inline int imin(int a, int b){ return a < b ? a : b; }
-static inline int imin3(int a, int b, int c){ return imin(imin(a, b), c); }
-static inline int16_t clip_s16(int v){ return v < -32768 ? -32768 : (v > 32767 ? 32767 : (int16_t)v); }
+static inline int imin(int a, int b)
+{
+    return a < b ? a : b;
+}
+static inline int imin3(int a, int b, int c)
+{
+    return imin(imin(a, b), c);
+}
+static inline int16_t clip_s16(int v)
+{
+    return v < -32768 ? -32768 : (v > 32767 ? 32767 : (int16_t)v);
+}
 
-static inline uint16_t rl16(const uint8_t *p){ return p[0] | (p[1] << 8); }
-static inline uint32_t rl32(const uint8_t *p){ return rl16(p) | ((uint32_t)rl16(p+2) << 16); }
+static inline uint16_t rl16(const uint8_t *p)
+{
+    return p[0] | (p[1] << 8);
+}
+static inline uint32_t rl32(const uint8_t *p)
+{
+    return rl16(p) | ((uint32_t)rl16(p + 2) << 16);
+}
 
 typedef struct {
-    int16_t  lpc_codebooks[3][64][8];
+    int16_t lpc_codebooks[3][64][8];
     uint16_t scale_modifiers[8];
-    int32_t  lpc_base[8];
+    int32_t lpc_base[8];
     uint32_t scale_initial;
 } AudioExtraData;
 
@@ -33,8 +48,8 @@ struct VxAudio {
     int influence_prev[8];
 };
 
-static const uint8_t pulse_data_len[4] = { 8, 5, 4, 3 };
-static const uint8_t pulse_distance[4] = { 3, 3, 4, 5 };
+static const uint8_t pulse_data_len[4] = {8, 5, 4, 3};
+static const uint8_t pulse_distance[4] = {3, 3, 4, 5};
 
 VxAudio *vxa_open(const uint8_t *p)
 {
@@ -43,14 +58,26 @@ VxAudio *vxa_open(const uint8_t *p)
     AudioExtraData *ed = &a->ed;
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < 64; j++)
-            for (int k = 0; k < 8; k++) { ed->lpc_codebooks[i][j][k] = (int16_t)rl16(p); p += 2; }
-    for (int i = 0; i < 8; i++) { ed->scale_modifiers[i] = rl16(p); p += 2; }
-    for (int i = 0; i < 8; i++) { ed->lpc_base[i] = (int32_t)rl32(p); p += 4; }
+            for (int k = 0; k < 8; k++) {
+                ed->lpc_codebooks[i][j][k] = (int16_t)rl16(p);
+                p += 2;
+            }
+    for (int i = 0; i < 8; i++) {
+        ed->scale_modifiers[i] = rl16(p);
+        p += 2;
+    }
+    for (int i = 0; i < 8; i++) {
+        ed->lpc_base[i] = (int32_t)rl32(p);
+        p += 4;
+    }
     ed->scale_initial = rl32(p);
     return a;
 }
 
-void vxa_close(VxAudio *a){ free(a); }
+void vxa_close(VxAudio *a)
+{
+    free(a);
+}
 
 static void unpack_pulse_values(int mode, const uint16_t *pulse_data, int *out, int *out_qty)
 {
@@ -61,13 +88,15 @@ static void unpack_pulse_values(int mode, const uint16_t *pulse_data, int *out, 
                 out[n++] = (pulse_data[i] >> j) & 0x7;
         out[n++] = ((pulse_data[0] & 1) << 2) | ((pulse_data[1] & 1) << 1) | (pulse_data[2] & 1);
         out[n++] = ((pulse_data[3] & 1) << 2) | ((pulse_data[4] & 1) << 1) | (pulse_data[5] & 1);
-        for (int i = 0; i < n; i++) out[i] = out[i] * 2 - 7;
+        for (int i = 0; i < n; i++)
+            out[i] = out[i] * 2 - 7;
     } else {
         int words = pulse_data_len[mode];
         for (int i = 0; i < words; i++)
             for (int j = 16 - 2; j >= 0; j -= 2)
                 out[n++] = (pulse_data[i] >> j) & 0x3;
-        for (int i = 0; i < n; i++) out[i] = out[i] * 2 - 3;
+        for (int i = 0; i < n; i++)
+            out[i] = out[i] * 2 - 3;
     }
     *out_qty = n;
 }
@@ -75,8 +104,7 @@ static void unpack_pulse_values(int mode, const uint16_t *pulse_data, int *out, 
 /* Decode one 128-sample AFrame into out[] (contiguous mono). 0 ok, -1 error.
  * Built in ARM mode (not THUMB): the LPC-synth inner loop's 32x32->64 products
  * emit a single SMULL in ARM, but call the slow __aeabi_lmul in THUMB. */
-__attribute__((target("arm")))
-static int decode_aframe(VxAudio *s, BitReader *gb, int16_t *out)
+__attribute__((target("arm"))) static int decode_aframe(VxAudio *s, BitReader *gb, int16_t *out)
 {
     int word1, word2;
     int prev_frame_offset, scale_modifier_index, pulse_start_position, pulse_packing_mode;
@@ -95,10 +123,10 @@ static int decode_aframe(VxAudio *s, BitReader *gb, int16_t *out)
     word1 = br_get(gb, 16);
     word2 = br_get(gb, 16);
 
-    prev_frame_offset    = (word1 >> 9) & 0x7f;
+    prev_frame_offset = (word1 >> 9) & 0x7f;
     scale_modifier_index = (word1 >> 6) & 0x7;
     pulse_start_position = (word2 >> 14) & 0x3;
-    pulse_packing_mode   = (word2 >> 12) & 0x3;
+    pulse_packing_mode = (word2 >> 12) & 0x3;
     lpc_idx[0] = word1 & 0x3f;
     lpc_idx[1] = (word2 >> 6) & 0x3f;
     lpc_idx[2] = word2 & 0x3f;
@@ -115,12 +143,15 @@ static int decode_aframe(VxAudio *s, BitReader *gb, int16_t *out)
     scale = (scale * (int)s->ed.scale_modifiers[scale_modifier_index]) >> 13;
 
     if (prev_frame_offset == 0x7f)
-        for (int i = 0; i < 8; i++) lpc_filter[i] = s->ed.lpc_base[i];
+        for (int i = 0; i < 8; i++)
+            lpc_filter[i] = s->ed.lpc_base[i];
     else
-        for (int i = 0; i < 8; i++) lpc_filter[i] = s->lpc_filter_prev[i];
+        for (int i = 0; i < 8; i++)
+            lpc_filter[i] = s->lpc_filter_prev[i];
     for (int k = 0; k < 8; k++) {
         int sum = 0;
-        for (int i = 0; i < 3; i++) sum += s->ed.lpc_codebooks[i][lpc_idx[i]][k];
+        for (int i = 0; i < 3; i++)
+            sum += s->ed.lpc_codebooks[i][lpc_idx[i]][k];
         lpc_filter[k] += sum;
     }
 
@@ -128,8 +159,10 @@ static int decode_aframe(VxAudio *s, BitReader *gb, int16_t *out)
 
     if (prev_frame_offset < 0x7e) {
         int concat[AFRAME_SAMPLES * 2];
-        for (int i = 0; i < AFRAME_SAMPLES; i++) concat[i] = s->have_prev2 ? s->pulses_prev2[i] : 0;
-        for (int i = 0; i < AFRAME_SAMPLES; i++) concat[AFRAME_SAMPLES + i] = s->have_prev ? s->pulses_prev[i] : 0;
+        for (int i = 0; i < AFRAME_SAMPLES; i++)
+            concat[i] = s->have_prev2 ? s->pulses_prev2[i] : 0;
+        for (int i = 0; i < AFRAME_SAMPLES; i++)
+            concat[AFRAME_SAMPLES + i] = s->have_prev ? s->pulses_prev[i] : 0;
         for (int i = 0; i < AFRAME_SAMPLES; i++) {
             int volume = imin3(8, i + 1, AFRAME_SAMPLES - i);
             pulses[i] = (concat[i + 0x7f - prev_frame_offset] * volume) >> 4;
@@ -157,17 +190,23 @@ static int decode_aframe(VxAudio *s, BitReader *gb, int16_t *out)
             psi[i] = coeff;
             len = i + 1;
         }
-        for (int i = 0; i < 8; i++) influence[i] = -(psi[i] >> 1);
+        for (int i = 0; i < 8; i++)
+            influence[i] = -(psi[i] >> 1);
     }
 
     if (prev_frame_offset != 0x7f) {
-        for (int j = 0; j < 8; j++) quarters[3][j] = influence[j];
-        for (int j = 0; j < 8; j++) quarters[1][j] = (s->influence_prev[j] + quarters[3][j]) >> 1;
-        for (int j = 0; j < 8; j++) quarters[0][j] = (s->influence_prev[j] + quarters[1][j]) >> 1;
-        for (int j = 0; j < 8; j++) quarters[2][j] = (quarters[1][j] + quarters[3][j]) >> 1;
+        for (int j = 0; j < 8; j++)
+            quarters[3][j] = influence[j];
+        for (int j = 0; j < 8; j++)
+            quarters[1][j] = (s->influence_prev[j] + quarters[3][j]) >> 1;
+        for (int j = 0; j < 8; j++)
+            quarters[0][j] = (s->influence_prev[j] + quarters[1][j]) >> 1;
+        for (int j = 0; j < 8; j++)
+            quarters[2][j] = (quarters[1][j] + quarters[3][j]) >> 1;
     } else {
         for (int q = 0; q < 4; q++)
-            for (int j = 0; j < 8; j++) quarters[q][j] = influence[j];
+            for (int j = 0; j < 8; j++)
+                quarters[q][j] = influence[j];
     }
 
     for (int i = 0; i < AFRAME_SAMPLES; i++) {
@@ -195,8 +234,7 @@ static int decode_aframe(VxAudio *s, BitReader *gb, int16_t *out)
     return 0;
 }
 
-__attribute__((target("arm")))
-int vxa_decode(VxAudio *a, BitReader *gb, int nb_aframes, int16_t *out)
+__attribute__((target("arm"))) int vxa_decode(VxAudio *a, BitReader *gb, int nb_aframes, int16_t *out)
 {
     int n = 0;
     for (int i = 0; i < nb_aframes; i++) {

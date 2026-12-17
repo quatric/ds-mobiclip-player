@@ -23,21 +23,21 @@
 #define PBCTRL_H
 
 typedef struct {
-    int total;       /* total frames (0 if unknown) */
-    int cur;         /* current frame index */
-    int stop;        /* B/START pressed */
-    int paused;      /* A toggles; pb_wait holds the frame while set */
-    int seek_delta;  /* -1/+1 from LEFT/RIGHT; player consumes + clears it */
-    int skipped;     /* consecutive dropped-render frames (internal) */
-    int half_res;    /* Y toggles: half-vertical-res convert (faster, softer) */
+    int total;      /* total frames (0 if unknown) */
+    int cur;        /* current frame index */
+    int stop;       /* B/START pressed */
+    int paused;     /* A toggles; pb_wait holds the frame while set */
+    int seek_delta; /* -1/+1 from LEFT/RIGHT; player consumes + clears it */
+    int skipped;    /* consecutive dropped-render frames (internal) */
+    int half_res;   /* Y toggles: half-vertical-res convert (faster, softer) */
 
     /* Audio-master clock (pb_init_audio): pace the loop off the streaming ring
      * so video tracks the true audio sample rate instead of a rounded vpf. */
-    int audio_mode;  /* 1 = clock off snd_stream, 0 = vpf deadline */
-    int arate;       /* audio sample rate (Hz) */
-    int started;     /* playback has begun (lead reached) */
-    long base;       /* snd_stream_pos() at the instant t0 was captured */
-    unsigned t0;     /* cpuGetTiming() when playback started */
+    int audio_mode; /* 1 = clock off snd_stream, 0 = vpf deadline */
+    int arate;      /* audio sample rate (Hz) */
+    int started;    /* playback has begun (lead reached) */
+    long base;      /* snd_stream_pos() at the instant t0 was captured */
+    unsigned t0;    /* cpuGetTiming() when playback started */
 } PbCtrl;
 
 void pb_init(PbCtrl *c, int total_frames);

@@ -17,34 +17,33 @@
 #include <stdint.h>
 
 typedef struct {
-    int   codec;          /* 2/3/4; 0 = disabled */
-    int   nch;            /* 1..2 */
+    int codec; /* 2/3/4; 0 = disabled */
+    int nch;   /* 1..2 */
     /* IMA-ADPCM per-channel state */
-    int   predictor[2];
-    int   step_index[2];
-    int   need_prime;     /* 1 = apply the next keyframe's state primer (start /
-                           * after a seek); 0 = keep carried state (linear play,
-                           * so a keyframe re-prime can't click) */
+    int predictor[2];
+    int step_index[2];
+    int need_prime; /* 1 = apply the next keyframe's state primer (start /
+                     * after a seek); 0 = keep carried state (linear play,
+                     * so a keyframe re-prime can't click) */
     /* FastAudio per-channel lattice state (fixed-point Q28: the 8-tap lattice
      * runs in integer SMULL math -- softfloat on the FPU-less ARM9 made this
      * codec ~109ms/frame). */
-    int   f[2][8];
-    int   last[2];
-    float table[8][64];   /* coefficient tables, built once in ma_open (codec 2) */
-    int16_t *tmp;         /* scratch: decoded per-channel samples for one block */
-    int   tmpcap;
+    int f[2][8];
+    int last[2];
+    float table[8][64]; /* coefficient tables, built once in ma_open (codec 2) */
+    int16_t *tmp;       /* scratch: decoded per-channel samples for one block */
+    int tmpcap;
 } MaStream;
 
 /* Returns 0 and starts the sound ring on success, -1 if the codec/params are
  * unsupported (caller then plays video only). */
-int  ma_open(MaStream *s, int codec, int nch, int arate);
+int ma_open(MaStream *s, int codec, int nch, int arate);
 
 /* Decode + stream this frame's audio. `vfield` is the byte offset where the
  * video bitstream ends (== mobi_consumed_bytes); `key_frame` selects the
  * per-codec keyframe header handling; `blocks` is the chunk word's low 14 bits
  * (256-sample blocks / FastAudio subframes this frame carries). */
-void ma_frame(MaStream *s, const uint8_t *chunk, int size, int vfield,
-              int key_frame, unsigned blocks);
+void ma_frame(MaStream *s, const uint8_t *chunk, int size, int vfield, int key_frame, unsigned blocks);
 
 /* Force the next keyframe to re-apply its state primer (call after a seek, so
  * ADPCM resyncs to the new position). */

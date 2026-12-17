@@ -14,17 +14,17 @@ typedef struct Clip Clip;
 
 /* Open by path (codec detected from extension/magic). NULL if unsupported. */
 Clip *clip_open(const char *path);
-void  clip_close(Clip *c);
+void clip_close(Clip *c);
 
 int clip_width(Clip *c);
 int clip_height(Clip *c);
 int clip_fps_num(Clip *c);
 int clip_fps_den(Clip *c);
-int clip_loops(Clip *c);        /* 1 for PPM/KWZ (should loop), else 0 */
+int clip_loops(Clip *c); /* 1 for PPM/KWZ (should loop), else 0 */
 
 /* Decode the next frame to an internal RGB24 buffer. Returns 1 and sets
  * rgb/w/h, 0 at end of stream, <0 on error. */
-int  clip_next(Clip *c, const uint8_t **rgb, int *w, int *h);
+int clip_next(Clip *c, const uint8_t **rgb, int *w, int *h);
 
 /* Restart from the first frame (for looping). */
 void clip_reset(Clip *c);
