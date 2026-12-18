@@ -70,20 +70,36 @@ int vx_play(const char *path)
     }
 
     /* ---- VX audio (mono): stream inline, no pre-decode pass ---- */
-    VxAudio *va = NULL;
+    /* Each channel has its own 3124-byte codec-info block (one after another) and
+     * its own AFrame in every 128-sample period (ch0, ch1, ...). Real VX files are
+     * mono; a stereo one is mixed down to the mono sound ring. */
+    VxAudio *va[2] = {NULL, NULL};
+    int nach = 0;
     if (samplerate > 0 && channels > 0 && aextra_off > 0) {
+        nach = channels > 2 ? 2 : (int)channels;
         uint8_t *extra = malloc(VXA_EXTRADATA_SIZE);
         if (extra) {
-            fseek(fp, aextra_off, SEEK_SET);
-            if (fread(extra, 1, VXA_EXTRADATA_SIZE, fp) == VXA_EXTRADATA_SIZE) va = vxa_open(extra);
+            for (int ch = 0; ch < nach; ch++) {
+                fseek(fp, aextra_off + (long)ch * VXA_EXTRADATA_SIZE, SEEK_SET);
+                if (fread(extra, 1, VXA_EXTRADATA_SIZE, fp) == VXA_EXTRADATA_SIZE) va[ch] = vxa_open(extra);
+            }
             free(extra);
         }
-        if (va) snd_stream_start(samplerate);
+        if (!va[0] || (nach == 2 && !va[1])) {
+            for (int ch = 0; ch < 2; ch++) {
+                if (va[ch]) vxa_close(va[ch]);
+                va[ch] = NULL;
+            }
+            nach = 0;
+        }
+        if (nach) snd_stream_start(samplerate);
     }
+    int have_audio = nach > 0;
 
     VXDecoder *dec = vx_open(width, height, quantizer);
     if (!dec) {
-        if (va) vxa_close(va);
+        for (int ch = 0; ch < 2; ch++)
+            if (va[ch]) vxa_close(va[ch]);
         snd_stream_stop();
         fclose(fp);
         return -1;
@@ -101,7 +117,14 @@ int vx_play(const char *path)
     vid_ds_clear();
 
     PbCtrl ctrl;
-    pb_init(&ctrl, nframes);
+    /* With audio, the sound is the clock (see pb_init_audio); deadline pacing would
+     * leave it about a lead cushion behind the picture. */
+    if (have_audio)
+        pb_init_audio(&ctrl, (int)nframes, (int)samplerate);
+    else
+        pb_init(&ctrl, nframes);
+    int16_t apend[2][128];
+    int ach = 0; /* channel of the next AFrame (carried across video frames) */
     int stop = 0, bad = 0;
     for (unsigned i = 0; i < nframes && !stop; i++) {
         int fsz = rl16(fp);     /* frame_data_size (incl. aframes u16) */
@@ -130,7 +153,7 @@ int vx_play(const char *path)
 
         /* AFrames follow the video bits in the same bswapped stream, on the
          * next 16-bit word boundary. Decode + stream them (mono, 128/AFrame). */
-        if (va && aframes > 0) {
+        if (have_audio && aframes > 0) {
             const uint8_t *bb;
             int bpos, bbits;
             vx_get_bits(dec, &bb, &bpos, &bbits);
@@ -139,9 +162,13 @@ int vx_play(const char *path)
             gb.size_bits = bbits;
             gb.pos = (bpos + 15) & ~15;
             for (int af = 0; af < aframes; af++) {
-                int16_t one[128];
-                if (vxa_decode(va, &gb, 1, one) < 0) break;
-                snd_stream_push(one, 128);
+                if (vxa_decode(va[ach], &gb, 1, apend[ach]) < 0) break;
+                if (++ach < nach) continue;
+                ach = 0;
+                if (nach == 2)
+                    for (int k = 0; k < 128; k++)
+                        apend[0][k] = (int16_t)(((int)apend[0][k] + apend[1][k]) >> 1);
+                snd_stream_push(apend[0], 128);
             }
         }
 
@@ -149,7 +176,8 @@ int vx_play(const char *path)
         if (ctrl.stop) stop = 1;
     }
 
-    if (va) vxa_close(va);
+    for (int ch = 0; ch < 2; ch++)
+        if (va[ch]) vxa_close(va[ch]);
     snd_stream_stop();
     if (bad) {
         iprintf("\n  VX: decode error\n");

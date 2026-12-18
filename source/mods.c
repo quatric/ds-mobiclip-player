@@ -28,31 +28,15 @@ static unsigned rl32(FILE *f)
     return a | (b << 16);
 }
 
-/* Per-channel clamp+shift+pack LUTs for BGR555: index (value + 256), value may
- * be out of [0,255] before clamping. r5 holds bits 0-4, g5 bits 5-9, b5 bits
- * 10-14, each already the clamped 5-bit channel shifted into place. Verified
- * bit-identical to the arithmetic clamp8()/rgb_to_bgr555() path over the full
- * Y/chroma input space, index range [1,767] within the 1024-entry tables.
- *
- * Placed in DTCM (16KB zero-wait tightly-coupled RAM): the three tables are 6KB
- * total but the ARM9 D-cache is only 4KB, so in main RAM the per-pixel triple
- * lookup thrashed the cache every pixel -- the dominant cost of the ~16ms/frame
- * YUV->BGR555 convert. DTCM makes every lookup a zero-miss access. */
-static uint16_t g_r5[1024] DTCM_BSS, g_g5[1024] DTCM_BSS, g_b5[1024] DTCM_BSS;
+/* The clamp+shift+pack LUTs for BGR555 live in DTCM, shared with the other
+ * players (video_ds.c). */
+#define g_r5 vid_r5
+#define g_g5 vid_g5
+#define g_b5 vid_b5
 static int g_lut_ready;
 static void build_bgr555_lut(void)
 {
-    for (int i = 0; i < 1024; i++) {
-        int v = i - 256;
-        if (v < 0)
-            v = 0;
-        else if (v > 255)
-            v = 255;
-        int c = v >> 3;
-        g_r5[i] = c;
-        g_g5[i] = c << 5;
-        g_b5[i] = c << 10;
-    }
+    vid_ds_build_lut();
     g_lut_ready = 1;
 }
 

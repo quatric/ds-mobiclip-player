@@ -1,5 +1,6 @@
-vx_audio.o: /Users/larsen/Mobiflip-DS/source/vx_audio.c \
- /Users/larsen/Mobiflip-DS/source/vx_audio.h \
- /Users/larsen/Mobiflip-DS/source/mobi_bits.h
-/Users/larsen/Mobiflip-DS/source/vx_audio.h:
-/Users/larsen/Mobiflip-DS/source/mobi_bits.h:
+vx_audio.o: \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vx_audio.c \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vx_audio.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_bits.h
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vx_audio.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_bits.h:

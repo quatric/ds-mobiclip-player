@@ -1,5 +1,6 @@
-mobi_dec.o: /Users/larsen/Mobiflip-DS/source/mobi_dec.c \
- /Users/larsen/Mobiflip-DS/source/mobi_dec.h \
- /Users/larsen/Mobiflip-DS/source/mobi_bits.h
-/Users/larsen/Mobiflip-DS/source/mobi_dec.h:
-/Users/larsen/Mobiflip-DS/source/mobi_bits.h:
+mobi_dec.o: \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_dec.c \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_dec.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_bits.h
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_dec.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_bits.h:

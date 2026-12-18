@@ -1,4 +1,5 @@
 #include <nds.h>
+#include <stdio.h>
 #include "pbctrl.h"
 #include "sndstream.h"
 
@@ -20,6 +21,9 @@
 #define MAX_SKIP 3 /* force a render after this many dropped frames */
 
 static u32 s_deadline;
+#ifdef SYNC_DEBUG
+static u32 s_t_init;
+#endif
 
 void pb_init(PbCtrl *c, int total_frames)
 {
@@ -35,8 +39,14 @@ void pb_init(PbCtrl *c, int total_frames)
     c->started = 0;
     c->base = 0;
     c->t0 = 0;
+    c->lead = 0;
+    c->peak = 0;
+    c->t_begin = 0;
     cpuStartTiming(0);
     s_deadline = cpuGetTiming();
+#ifdef SYNC_DEBUG
+    s_t_init = s_deadline;
+#endif
 }
 
 void pb_init_audio(PbCtrl *c, int total_frames, int arate)
@@ -44,6 +54,24 @@ void pb_init_audio(PbCtrl *c, int total_frames, int arate)
     pb_init(c, total_frames);
     c->audio_mode = 1;
     c->arate = arate > 0 ? arate : 32000;
+    /* Start with the full cushion and let it shrink to what the decoder needs. */
+    c->lead = snd_stream_lead();
+    c->peak = (u32)(((u64)c->lead * BUS_CLOCK) / (u32)c->arate);
+}
+
+/* The picture is drawn when its audio is pushed, and the speaker only reaches
+ * that audio `lead` samples later, so the picture runs ahead of the sound by
+ * about `lead`. The cushion only has to ride out the slowest frame (it must
+ * not drain while that one decodes), so track the recent worst frame of work
+ * and keep just that much plus a margin, instead of a fixed half second. The
+ * peak decays slowly (a few seconds), so the cushion shrinks smoothly. */
+static void pb_adapt_lead(PbCtrl *c)
+{
+    u32 w = cpuGetTiming() - c->t_begin;
+    c->peak = w > c->peak ? w : c->peak - (c->peak >> 7);
+    long l = (long)(((u64)c->peak * (u32)c->arate) / BUS_CLOCK) + c->arate / 25;
+    long lo = c->arate / 16, hi = snd_stream_lead();
+    c->lead = (int)(l < lo ? lo : l > hi ? hi : l);
 }
 
 /* Samples the audio hardware has consumed since playback started. The DS plays
@@ -73,19 +101,19 @@ int pb_begin(PbCtrl *c, int cur, int vpf)
 {
     c->cur = cur;
     c->seek_delta = 0;
+    c->t_begin = cpuGetTiming();
 
     if (c->audio_mode) {
-        int pushed = snd_stream_pos();
         /* A flush (seek) resets the ring to 0 -> re-enter the fill phase. */
-        if (pushed < c->base) c->started = 0;
+        if (c->started && !snd_stream_playing()) c->started = 0;
         if (!c->started) {
             /* Still filling the lead cushion: never wait, never skip, and don't
              * let the picture stall — decode+draw every frame until audio kicks
              * in and we can latch the clock. */
             if (!snd_stream_playing()) return 0;
             c->started = 1;
-            c->t0 = cpuGetTiming();
-            c->base = pushed;
+            c->t0 = snd_stream_t0(); /* sample 0 of the ring was heard from this moment */
+            c->base = 0;
             c->skipped = 0;
             return 0;
         }
@@ -97,7 +125,7 @@ int pb_begin(PbCtrl *c, int cur, int vpf)
             c->base = pb_played(c);
             c->t0 = now;
         }
-        int lead = snd_stream_lead();
+        int lead = c->lead;
         long ahead = pb_ahead(c);
         /* Ring is close to draining -> skip the costly video convert so the
          * per-frame audio push catches up (audio-master). When the ring has
@@ -143,6 +171,31 @@ int pb_begin(PbCtrl *c, int cur, int vpf)
     return 0;
 }
 
+void pb_init_sync(PbCtrl *c, int total_frames, int arate)
+{
+    pb_init(c, total_frames);
+    c->audio_mode = 2;
+    c->arate = arate > 0 ? arate : 32000;
+}
+
+void pb_sync_start(PbCtrl *c)
+{
+    c->started = 1;
+    c->base = 0;
+    c->t0 = cpuGetTiming();
+}
+
+long pb_sync_played(PbCtrl *c)
+{
+    unsigned now = cpuGetTiming();
+    /* cpuGetTiming() wraps at ~128 s: rebase the clock before it can. */
+    if ((u32)(now - c->t0) > (u32)(BUS_CLOCK * 60u)) {
+        c->base = pb_played(c);
+        c->t0 = now;
+    }
+    return pb_played(c);
+}
+
 static void handle(PbCtrl *c, int k)
 {
     if (k & KEY_A) c->paused = !c->paused;
@@ -153,21 +206,68 @@ static void handle(PbCtrl *c, int k)
     if (k & KEY_RIGHT) c->seek_delta = +1;
 }
 
-void pb_wait(PbCtrl *c)
+void pb_sync_wait(PbCtrl *c, long ts, void (*fill)(void *), void *user)
 {
     for (;;) {
         scanKeys();
         handle(c, keysDown());
         if (c->paused) {
+            long at = pb_sync_played(c);
+            snd_stream_pause(1);
             while (c->paused && !c->stop) {
                 swiWaitForVBlank();
                 scanKeys();
                 handle(c, keysDown());
             }
+            snd_stream_pause(0);
+            c->base = at; /* the clock stood still while paused */
+            c->t0 = cpuGetTiming();
+        }
+        c->seek_delta = 0;
+        if (c->stop) return;
+        if (pb_sync_played(c) >= ts) return;
+        if (fill) fill(user);
+        swiWaitForVBlank();
+    }
+}
+
+void pb_wait(PbCtrl *c)
+{
+#ifdef SYNC_DEBUG
+    /* Debug build: play SYNC_STOP frames, print one summary line, stop. Emulated
+     * time (cpuGetTiming), so it does not depend on how fast the emulator runs.
+     * a-v = what the speaker is playing minus what the screen shows (frame time at
+     * SYNC_FPS): negative means the picture is ahead of the sound. ring = audio
+     * buffered ahead of the speaker (negative: it ran dry). */
+    if (c->cur == SYNC_STOP) {
+        int ms = (int)(((unsigned long long)(cpuGetTiming() - s_t_init) * 1000) / BUS_CLOCK);
+        iprintf("%d frames %dms = %dms/f\n", c->cur, ms, ms / c->cur);
+        if (c->audio_mode && c->started) {
+            long heard = snd_stream_dbg_played();
+            iprintf("a-v %+dms ring %dms lead %dms\n",
+                    (int)(heard * 1000 / c->arate) - (int)((long)c->cur * 1000 / SYNC_FPS),
+                    (int)((snd_stream_pos() - heard) * 1000 / c->arate), (int)((long)c->lead * 1000 / c->arate));
+        }
+        c->stop = 1;
+    }
+#endif
+    if (c->audio_mode && c->started) pb_adapt_lead(c);
+    for (;;) {
+        scanKeys();
+        handle(c, keysDown());
+        if (c->paused) {
+            long heard = c->audio_mode && c->started ? pb_played(c) : 0;
+            if (c->audio_mode) snd_stream_pause(1);
+            while (c->paused && !c->stop) {
+                swiWaitForVBlank();
+                scanKeys();
+                handle(c, keysDown());
+            }
+            if (c->audio_mode) snd_stream_pause(0);
             s_deadline = cpuGetTiming(); /* resync clock after unpausing */
-            if (c->audio_mode) {         /* re-latch the audio clock too */
+            if (c->audio_mode) {         /* the channel was frozen: carry on from where it stopped */
                 c->t0 = cpuGetTiming();
-                c->base = snd_stream_pos();
+                c->base = heard;
                 c->skipped = 0;
             }
         }
@@ -177,7 +277,7 @@ void pb_wait(PbCtrl *c)
              * consumer; otherwise sleep so we don't overrun and lap it. While
              * still filling (pre-start) don't wait at all. */
             if (!c->started) return;
-            if (pb_ahead(c) <= snd_stream_lead()) return;
+            if (pb_ahead(c) <= c->lead) return;
             swiWaitForVBlank();
             continue;
         }

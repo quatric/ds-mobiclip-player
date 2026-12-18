@@ -15,6 +15,7 @@ static int s_wpos; /* total samples written (mod RING = ring index) */
 static int s_started;
 static int s_handle = -1;
 static int s_rate;
+static unsigned s_t_start; /* cpuGetTiming() when the hardware channel started */
 
 void snd_stream_start(int rate)
 {
@@ -34,7 +35,22 @@ static void begin_playback(void)
     DC_FlushRange(s_ring, RING * 2);
     s_handle = soundPlaySample(s_ring, SoundFormat_16Bit, RING * 2, s_rate, 100, 64, true, 0); /* looping */
     s_started = 1;
+    s_t_start = cpuGetTiming();
 }
+
+unsigned snd_stream_t0(void)
+{
+    return s_t_start;
+}
+
+#ifdef SYNC_DEBUG
+/* Samples the hardware has really output since the channel started (debug). */
+long snd_stream_dbg_played(void)
+{
+    if (!s_started) return 0;
+    return (long)(((unsigned long long)(cpuGetTiming() - s_t_start) * (unsigned)s_rate) / BUS_CLOCK);
+}
+#endif
 
 void snd_stream_push(const int16_t *samples, int n)
 {
@@ -78,6 +94,15 @@ void snd_stream_flush(void)
     memset(s_ring, 0, RING * 2);
     s_wpos = 0;
     s_started = 0;
+}
+
+void snd_stream_pause(int paused)
+{
+    if (s_handle < 0) return;
+    if (paused)
+        soundPause(s_handle);
+    else
+        soundResume(s_handle);
 }
 
 void snd_stream_stop(void)

@@ -1,4 +1,5 @@
-vxplay.o: /Users/larsen/Mobiflip-DS/source/vxplay.c \
+vxplay.o: \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vxplay.c \
  /opt/devkitpro/libnds/include/nds.h \
  /opt/devkitpro/calico/include/calico.h \
  /opt/devkitpro/calico/include/calico/types.h \
@@ -112,13 +113,13 @@ vxplay.o: /Users/larsen/Mobiflip-DS/source/vxplay.c \
  /opt/devkitpro/libnds/include/nds/arm9/trig_lut.h \
  /opt/devkitpro/libnds/include/nds/arm9/video.h \
  /opt/devkitpro/libnds/include/nds/arm9/videoGL.h \
- /Users/larsen/Mobiflip-DS/source/vxplay.h \
- /Users/larsen/Mobiflip-DS/source/vx_dec.h \
- /Users/larsen/Mobiflip-DS/source/vx_audio.h \
- /Users/larsen/Mobiflip-DS/source/mobi_bits.h \
- /Users/larsen/Mobiflip-DS/source/video_ds.h \
- /Users/larsen/Mobiflip-DS/source/pbctrl.h \
- /Users/larsen/Mobiflip-DS/source/sndstream.h
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vxplay.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vx_dec.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vx_audio.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_bits.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/video_ds.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/pbctrl.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/sndstream.h
 /opt/devkitpro/libnds/include/nds.h:
 /opt/devkitpro/calico/include/calico.h:
 /opt/devkitpro/calico/include/calico/types.h:
@@ -232,10 +233,10 @@ vxplay.o: /Users/larsen/Mobiflip-DS/source/vxplay.c \
 /opt/devkitpro/libnds/include/nds/arm9/trig_lut.h:
 /opt/devkitpro/libnds/include/nds/arm9/video.h:
 /opt/devkitpro/libnds/include/nds/arm9/videoGL.h:
-/Users/larsen/Mobiflip-DS/source/vxplay.h:
-/Users/larsen/Mobiflip-DS/source/vx_dec.h:
-/Users/larsen/Mobiflip-DS/source/vx_audio.h:
-/Users/larsen/Mobiflip-DS/source/mobi_bits.h:
-/Users/larsen/Mobiflip-DS/source/video_ds.h:
-/Users/larsen/Mobiflip-DS/source/pbctrl.h:
-/Users/larsen/Mobiflip-DS/source/sndstream.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vxplay.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vx_dec.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vx_audio.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_bits.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/video_ds.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/pbctrl.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/sndstream.h:

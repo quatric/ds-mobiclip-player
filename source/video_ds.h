@@ -40,4 +40,11 @@ uint16_t *vid_ds_lock_top(int w, int h, int *stride);
  * Call once after filling the frame. */
 void vid_ds_present_top(void);
 
+/* Per-channel clamp+shift+pack tables for YCbCr -> BGR555 converts: index is
+ * (value + 256), the value may be out of [0,255] before clamping. r5 holds bits
+ * 0-4, g5 bits 5-9, b5 bits 10-14, each already clamped to 5 bits and shifted into
+ * place. Resident in DTCM (see video_ds.c). Call vid_ds_build_lut() once. */
+extern uint16_t vid_r5[1024], vid_g5[1024], vid_b5[1024];
+void vid_ds_build_lut(void);
+
 #endif

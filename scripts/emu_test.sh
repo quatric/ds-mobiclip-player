@@ -33,13 +33,17 @@ rm -f "$WORK"/sd/t.*
 ${MOBIPEG:-mobipeg} -v error -y -i "$SRC" ${ENC_OPTS:-} -f "$FMT" "$WORK/sd/t.$FMT"
 
 rsync -a --delete --exclude .git --exclude build --exclude '*.nds' --exclude '*.elf' "$REPO/" "$WORK/src/"
+# make does not notice changed CFLAGS_EXTRA either: wipe the objects whenever the flags differ from the last run
+if [ "$(cat "$WORK/src/.flags" 2>/dev/null)" != "${EXTRA_CFLAGS:-}" ]; then rm -rf "$WORK/src/build"; fi
+echo "${EXTRA_CFLAGS:-}" >"$WORK/src/.flags"
 rm -f "$WORK"/src/*.nds "$WORK"/src/*.elf "$WORK"/src/build/main.o  # make does not track NITRO_FILES/AUTOPLAY
 make -C "$WORK/src" NITRO_FILES="$WORK/sd" CFLAGS_EXTRA="${EXTRA_CFLAGS:-} -DAUTOPLAY=\\\"nitro:/t.$FMT\\\"" >"$WORK/out/make.log" 2>&1 || { tail -30 "$WORK/out/make.log"; exit 1; }
 
 # The clip is embedded in the ROM (NitroFS), so the user's own melonDS config needs no changes.
 "$MELON" "$WORK/src/mobiflip-ds.nds" >"$WORK/out/melon.log" 2>&1 &
 MPID=$!
-trap 'kill $MPID 2>/dev/null || true' EXIT
+# melonDS ignores SIGTERM while it is busy, so follow up with SIGKILL (by PID: only the instance started here)
+trap 'kill $MPID 2>/dev/null; sleep 0.5; kill -9 $MPID 2>/dev/null; true' EXIT
 sleep ${BOOT_WAIT:-4}
 t0=$SECONDS
 for s in $SHOTS; do

@@ -104,3 +104,26 @@ void vid_ds_draw_bgr555(const uint16_t *px, int w, int h)
             d[x] = s[x] | 0x8000;
     }
 }
+
+/* The three tables are 6KB in total but the ARM9 D-cache is only 4KB, so in main
+ * RAM the per-pixel triple lookup thrashed the cache on every pixel -- the dominant
+ * cost of the YUV->BGR555 convert. In DTCM (16KB zero-wait tightly-coupled RAM)
+ * every lookup is a zero-miss access. One shared copy serves all the players, since
+ * DTCM also holds the stack. Verified bit-identical to the arithmetic clamp path
+ * over the full Y/chroma input space, index range [1,767] within the 1024 entries. */
+uint16_t vid_r5[1024] DTCM_BSS, vid_g5[1024] DTCM_BSS, vid_b5[1024] DTCM_BSS;
+
+void vid_ds_build_lut(void)
+{
+    for (int i = 0; i < 1024; i++) {
+        int v = i - 256;
+        if (v < 0)
+            v = 0;
+        else if (v > 255)
+            v = 255;
+        int c = v >> 3;
+        vid_r5[i] = c;
+        vid_g5[i] = c << 5;
+        vid_b5[i] = c << 10;
+    }
+}

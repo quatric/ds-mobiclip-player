@@ -36,6 +36,9 @@ typedef struct {
     int audio_mode; /* 1 = clock off snd_stream, 0 = vpf deadline */
     int arate;      /* audio sample rate (Hz) */
     int started;    /* playback has begun (lead reached) */
+    int lead;       /* audio-master: samples the ring is kept ahead (adaptive) */
+    u32 peak;       /* audio-master: slowest recent frame of work, in timer ticks */
+    u32 t_begin;    /* audio-master: when the current frame's work began */
     long base;      /* snd_stream_pos() at the instant t0 was captured */
     unsigned t0;    /* cpuGetTiming() when playback started */
 } PbCtrl;
@@ -59,6 +62,28 @@ int pb_begin(PbCtrl *c, int cur, int vpf);
 /* Call after the frame's work. Sleeps out any time remaining to the deadline
  * and polls input (holding while paused). Returns early on stop/seek. */
 void pb_wait(PbCtrl *c);
+
+/* Lookahead-audio mode, for players that decode the audio themselves, well ahead
+ * of the picture (the audio is a separate stream, or can be read ahead). The
+ * player keeps the ring `snd_stream_lead()` samples ahead of the audio clock and
+ * shows frame i when the clock reaches that frame's timestamp, so picture and
+ * sound stay in sync however far ahead the ring is:
+ *   snd_stream_start(rate); pb_init_sync(&c, n, rate);
+ *   push audio until snd_stream_playing(); pb_sync_start(&c);
+ *   per frame: decode; pb_sync_wait(&c, ts, fill, user); draw; */
+void pb_init_sync(PbCtrl *c, int total_frames, int arate);
+
+/* Call right after the stream starts playing (sample 0 is being output now). */
+void pb_sync_start(PbCtrl *c);
+
+/* Audio samples the hardware has output so far (the audio clock). */
+long pb_sync_played(PbCtrl *c);
+
+/* Sleep (vblank by vblank, polling input and honouring pause) until the audio
+ * clock reaches `ts` samples. `fill(user)` is called every wake-up so the ring
+ * can be topped up. Returns early on stop; clears any LEFT/RIGHT request, which
+ * the caller does not support. */
+void pb_sync_wait(PbCtrl *c, long ts, void (*fill)(void *), void *user);
 
 /* Debug: estimated samples buffered ahead of the audio consumer (0 if not in
  * audio-clock mode or not yet started). Watch for ring-overrun drift. */

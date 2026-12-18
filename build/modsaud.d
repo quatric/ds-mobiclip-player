@@ -1,4 +1,5 @@
-modsaud.o: /Users/larsen/Mobiflip-DS/source/modsaud.c \
+modsaud.o: \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/modsaud.c \
  /opt/devkitpro/libnds/include/nds.h \
  /opt/devkitpro/calico/include/calico.h \
  /opt/devkitpro/calico/include/calico/types.h \
@@ -112,8 +113,8 @@ modsaud.o: /Users/larsen/Mobiflip-DS/source/modsaud.c \
  /opt/devkitpro/libnds/include/nds/arm9/trig_lut.h \
  /opt/devkitpro/libnds/include/nds/arm9/video.h \
  /opt/devkitpro/libnds/include/nds/arm9/videoGL.h \
- /Users/larsen/Mobiflip-DS/source/modsaud.h \
- /Users/larsen/Mobiflip-DS/source/sndstream.h
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/modsaud.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/sndstream.h
 /opt/devkitpro/libnds/include/nds.h:
 /opt/devkitpro/calico/include/calico.h:
 /opt/devkitpro/calico/include/calico/types.h:
@@ -227,5 +228,5 @@ modsaud.o: /Users/larsen/Mobiflip-DS/source/modsaud.c \
 /opt/devkitpro/libnds/include/nds/arm9/trig_lut.h:
 /opt/devkitpro/libnds/include/nds/arm9/video.h:
 /opt/devkitpro/libnds/include/nds/arm9/videoGL.h:
-/Users/larsen/Mobiflip-DS/source/modsaud.h:
-/Users/larsen/Mobiflip-DS/source/sndstream.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/modsaud.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/sndstream.h:

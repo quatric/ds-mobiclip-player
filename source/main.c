@@ -3,7 +3,7 @@
  * Top screen: video (BGR555 bitmap bg). Bottom screen: text console browser.
  *
  * Formats: MODS (Mobiclip DS), VX (ActImagine), FV (FastVideoDS), RVID
- * (RocketVideo), DPG (MPEG-1 video only; no MP2 audio), PPM (Flipnote).
+ * (RocketVideo), DPG (MPEG-1 video + MP2 audio), PPM (Flipnote).
  */
 #include <nds.h>
 #include <fat.h>

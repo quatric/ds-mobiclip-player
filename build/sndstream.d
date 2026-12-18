@@ -1,4 +1,5 @@
-sndstream.o: /Users/larsen/Mobiflip-DS/source/sndstream.c \
+sndstream.o: \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/sndstream.c \
  /opt/devkitpro/libnds/include/nds.h \
  /opt/devkitpro/calico/include/calico.h \
  /opt/devkitpro/calico/include/calico/types.h \
@@ -112,7 +113,7 @@ sndstream.o: /Users/larsen/Mobiflip-DS/source/sndstream.c \
  /opt/devkitpro/libnds/include/nds/arm9/trig_lut.h \
  /opt/devkitpro/libnds/include/nds/arm9/video.h \
  /opt/devkitpro/libnds/include/nds/arm9/videoGL.h \
- /Users/larsen/Mobiflip-DS/source/sndstream.h
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/sndstream.h
 /opt/devkitpro/libnds/include/nds.h:
 /opt/devkitpro/calico/include/calico.h:
 /opt/devkitpro/calico/include/calico/types.h:
@@ -226,4 +227,4 @@ sndstream.o: /Users/larsen/Mobiflip-DS/source/sndstream.c \
 /opt/devkitpro/libnds/include/nds/arm9/trig_lut.h:
 /opt/devkitpro/libnds/include/nds/arm9/video.h:
 /opt/devkitpro/libnds/include/nds/arm9/videoGL.h:
-/Users/larsen/Mobiflip-DS/source/sndstream.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/sndstream.h:

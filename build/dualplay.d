@@ -1,4 +1,5 @@
-dualplay.o: /Users/larsen/Mobiflip-DS/source/dualplay.c \
+dualplay.o: \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/dualplay.c \
  /opt/devkitpro/libnds/include/nds.h \
  /opt/devkitpro/calico/include/calico.h \
  /opt/devkitpro/calico/include/calico/types.h \
@@ -112,9 +113,9 @@ dualplay.o: /Users/larsen/Mobiflip-DS/source/dualplay.c \
  /opt/devkitpro/libnds/include/nds/arm9/trig_lut.h \
  /opt/devkitpro/libnds/include/nds/arm9/video.h \
  /opt/devkitpro/libnds/include/nds/arm9/videoGL.h \
- /Users/larsen/Mobiflip-DS/source/dualplay.h \
- /Users/larsen/Mobiflip-DS/source/clip.h \
- /Users/larsen/Mobiflip-DS/source/video_ds.h
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/dualplay.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/clip.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/video_ds.h
 /opt/devkitpro/libnds/include/nds.h:
 /opt/devkitpro/calico/include/calico.h:
 /opt/devkitpro/calico/include/calico/types.h:
@@ -228,6 +229,6 @@ dualplay.o: /Users/larsen/Mobiflip-DS/source/dualplay.c \
 /opt/devkitpro/libnds/include/nds/arm9/trig_lut.h:
 /opt/devkitpro/libnds/include/nds/arm9/video.h:
 /opt/devkitpro/libnds/include/nds/arm9/videoGL.h:
-/Users/larsen/Mobiflip-DS/source/dualplay.h:
-/Users/larsen/Mobiflip-DS/source/clip.h:
-/Users/larsen/Mobiflip-DS/source/video_ds.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/dualplay.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/clip.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/video_ds.h:

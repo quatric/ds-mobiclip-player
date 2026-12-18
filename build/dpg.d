@@ -115,7 +115,9 @@ dpg.o: /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/dpg.c \
  /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/dpg.h \
  /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/pl_mpeg.h \
  /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/video_ds.h \
- /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/pbctrl.h
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/pbctrl.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mp2.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/sndstream.h
 /opt/devkitpro/libnds/include/nds.h:
 /opt/devkitpro/calico/include/calico.h:
 /opt/devkitpro/calico/include/calico/types.h:
@@ -233,3 +235,5 @@ dpg.o: /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/dpg.c \
 /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/pl_mpeg.h:
 /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/video_ds.h:
 /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/pbctrl.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mp2.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/sndstream.h:

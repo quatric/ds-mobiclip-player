@@ -1,9 +1,10 @@
-clip.o: /Users/larsen/Mobiflip-DS/source/clip.c \
- /Users/larsen/Mobiflip-DS/source/clip.h \
- /Users/larsen/Mobiflip-DS/source/mobi_dec.h \
- /Users/larsen/Mobiflip-DS/source/vx_dec.h \
- /Users/larsen/Mobiflip-DS/source/flipnote.h
-/Users/larsen/Mobiflip-DS/source/clip.h:
-/Users/larsen/Mobiflip-DS/source/mobi_dec.h:
-/Users/larsen/Mobiflip-DS/source/vx_dec.h:
-/Users/larsen/Mobiflip-DS/source/flipnote.h:
+clip.o: \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/clip.c \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/clip.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_dec.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vx_dec.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/flipnote.h
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/clip.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_dec.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vx_dec.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/flipnote.h:

@@ -1,3 +1,4 @@
-flipnote.o: /Users/larsen/Mobiflip-DS/source/flipnote.c \
- /Users/larsen/Mobiflip-DS/source/flipnote.h
-/Users/larsen/Mobiflip-DS/source/flipnote.h:
+flipnote.o: \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/flipnote.c \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/flipnote.h
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/flipnote.h:

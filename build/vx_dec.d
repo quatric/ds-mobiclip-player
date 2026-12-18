@@ -1,7 +1,8 @@
-vx_dec.o: /Users/larsen/Mobiflip-DS/source/vx_dec.c \
- /Users/larsen/Mobiflip-DS/source/vx_dec.h \
- /Users/larsen/Mobiflip-DS/source/mobi_bits.h \
- /Users/larsen/Mobiflip-DS/source/vx_cavlc_vlc.h
-/Users/larsen/Mobiflip-DS/source/vx_dec.h:
-/Users/larsen/Mobiflip-DS/source/mobi_bits.h:
-/Users/larsen/Mobiflip-DS/source/vx_cavlc_vlc.h:
+vx_dec.o: \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vx_dec.c \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vx_dec.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_bits.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vx_cavlc_vlc.h
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vx_dec.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_bits.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vx_cavlc_vlc.h:

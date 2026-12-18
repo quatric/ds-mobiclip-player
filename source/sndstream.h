@@ -22,11 +22,21 @@ void snd_stream_push(const int16_t *samples, int n);
 int snd_stream_pos(void);
 /* The lead cushion (samples) buffered before playback auto-starts. */
 int snd_stream_lead(void);
+/* cpuGetTiming() at the moment the hardware channel started: sample 0 of the
+ * ring plays then, so (now - t0) * rate / BUS_CLOCK is the sample being heard. */
+unsigned snd_stream_t0(void);
 /* Nonzero once playback has actually started (lead reached). */
 int snd_stream_playing(void);
 
 /* Drop everything buffered and restart the lead (used on seek). */
 void snd_stream_flush(void);
+
+/* Pause or resume the hardware channel (the ring keeps its contents). */
+void snd_stream_pause(int paused);
+
+#ifdef SYNC_DEBUG
+long snd_stream_dbg_played(void);
+#endif
 
 /* Stop and free. */
 void snd_stream_stop(void);
