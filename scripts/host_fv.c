@@ -22,12 +22,35 @@ uint16_t *vid_ds_lock_top(int w, int h, int *stride)
     *stride = w;
     return g_fb;
 }
-void pb_init(PbCtrl *c, int n) { c->total = n; c->stop = 0; }
-void pb_init_audio(PbCtrl *c, int n, int r) { (void)r; pb_init(c, n); }
-int pb_begin(PbCtrl *c, int cur, int vpf) { (void)c; (void)cur; (void)vpf; return 0; }
-void pb_wait(PbCtrl *c) { (void)c; }
-void snd_stream_start(int rate) { fprintf(stderr, "audio rate %d\n", rate); }
-void snd_stream_push(const int16_t *s, int n) { fwrite(s, 2, n, g_au); }
+void pb_init(PbCtrl *c, int n)
+{
+    c->total = n;
+    c->stop = 0;
+}
+void pb_init_audio(PbCtrl *c, int n, int r)
+{
+    (void)r;
+    pb_init(c, n);
+}
+int pb_begin(PbCtrl *c, int cur, int vpf)
+{
+    (void)c;
+    (void)cur;
+    (void)vpf;
+    return 0;
+}
+void pb_wait(PbCtrl *c)
+{
+    (void)c;
+}
+void snd_stream_start(int rate)
+{
+    fprintf(stderr, "audio rate %d\n", rate);
+}
+void snd_stream_push(const int16_t *s, int n)
+{
+    fwrite(s, 2, n, g_au);
+}
 void snd_stream_stop(void) {}
 
 int fv_play(const char *path);
