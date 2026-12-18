@@ -2,11 +2,12 @@
  *
  * Top screen: video (BGR555 bitmap bg). Bottom screen: text console browser.
  *
- * Implemented: PPM / KWZ (Flipnote). Stubs wired for MODS, DPG, FastVideo,
- * RocketVideo (RVID) - added incrementally.
+ * Formats: MODS (Mobiclip DS), VX (ActImagine), FV (FastVideoDS), RVID
+ * (RocketVideo), DPG (MPEG-1 video only; no MP2 audio), PPM (Flipnote).
  */
 #include <nds.h>
 #include <fat.h>
+#include <filesystem.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,8 @@
 #include "vxplay.h"
 #include "pbctrl.h"
 #include "dualplay.h"
+#include "dpg.h"
+#include "fv.h"
 
 /* ---- supported extensions ------------------------------------------- */
 typedef enum { K_NONE, K_PPM, K_KWZ, K_MODS, K_DPG, K_RVID, K_FV, K_VX } Kind;
@@ -124,13 +127,10 @@ static void play_file(const char *path, Kind k)
         vx_play(path);
         break;
     case K_DPG:
+        dpg_play(path);
+        break;
     case K_FV:
-        iprintf("\n  (decoder not wired yet)\n");
-        for (int i = 0; i < 90; i++) {
-            swiWaitForVBlank();
-            scanKeys();
-            if (keysDown() & KEY_B) break;
-        }
+        fv_play(path);
         break;
     default:
         break;
@@ -234,6 +234,18 @@ int main(void)
     vid_ds_init();
     consoleDemoInit();
     soundEnable();
+
+#ifdef AUTOPLAY
+    /* Test hook: make NITRO_FILES=<dir> CFLAGS_EXTRA='-DAUTOPLAY="nitro:/t.mods"'
+     * plays one file embedded in the ROM (NitroFS, no SD/DLDI needed), then parks,
+     * so an emulator harness can capture the output. */
+    if (nitroFSInit(NULL))
+        play_file(AUTOPLAY, kind_of(AUTOPLAY));
+    else
+        iprintf("\n  NitroFS init failed.\n");
+    while (1)
+        swiWaitForVBlank();
+#endif
 
     if (!fatInitDefault()) {
         iprintf("\n  SD/FAT mount failed.\n");

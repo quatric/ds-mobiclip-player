@@ -1,4 +1,5 @@
-mods.o: /Users/larsen/Mobiflip-DS/source/mods.c \
+mods.o: \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mods.c \
  /opt/devkitpro/libnds/include/nds.h \
  /opt/devkitpro/calico/include/calico.h \
  /opt/devkitpro/calico/include/calico/types.h \
@@ -112,14 +113,14 @@ mods.o: /Users/larsen/Mobiflip-DS/source/mods.c \
  /opt/devkitpro/libnds/include/nds/arm9/trig_lut.h \
  /opt/devkitpro/libnds/include/nds/arm9/video.h \
  /opt/devkitpro/libnds/include/nds/arm9/videoGL.h \
- /Users/larsen/Mobiflip-DS/source/mods.h \
- /Users/larsen/Mobiflip-DS/source/mobi_dec.h \
- /Users/larsen/Mobiflip-DS/source/vx_audio.h \
- /Users/larsen/Mobiflip-DS/source/mobi_bits.h \
- /Users/larsen/Mobiflip-DS/source/video_ds.h \
- /Users/larsen/Mobiflip-DS/source/pbctrl.h \
- /Users/larsen/Mobiflip-DS/source/sndstream.h \
- /Users/larsen/Mobiflip-DS/source/modsaud.h
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mods.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_dec.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vx_audio.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_bits.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/video_ds.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/pbctrl.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/sndstream.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/modsaud.h
 /opt/devkitpro/libnds/include/nds.h:
 /opt/devkitpro/calico/include/calico.h:
 /opt/devkitpro/calico/include/calico/types.h:
@@ -233,11 +234,11 @@ mods.o: /Users/larsen/Mobiflip-DS/source/mods.c \
 /opt/devkitpro/libnds/include/nds/arm9/trig_lut.h:
 /opt/devkitpro/libnds/include/nds/arm9/video.h:
 /opt/devkitpro/libnds/include/nds/arm9/videoGL.h:
-/Users/larsen/Mobiflip-DS/source/mods.h:
-/Users/larsen/Mobiflip-DS/source/mobi_dec.h:
-/Users/larsen/Mobiflip-DS/source/vx_audio.h:
-/Users/larsen/Mobiflip-DS/source/mobi_bits.h:
-/Users/larsen/Mobiflip-DS/source/video_ds.h:
-/Users/larsen/Mobiflip-DS/source/pbctrl.h:
-/Users/larsen/Mobiflip-DS/source/sndstream.h:
-/Users/larsen/Mobiflip-DS/source/modsaud.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mods.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_dec.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vx_audio.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mobi_bits.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/video_ds.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/pbctrl.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/sndstream.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/modsaud.h:

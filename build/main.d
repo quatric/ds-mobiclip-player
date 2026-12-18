@@ -1,4 +1,5 @@
-main.o: /Users/larsen/Mobiflip-DS/source/main.c \
+main.o: \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/main.c \
  /opt/devkitpro/libnds/include/nds.h \
  /opt/devkitpro/calico/include/calico.h \
  /opt/devkitpro/calico/include/calico/types.h \
@@ -113,13 +114,16 @@ main.o: /Users/larsen/Mobiflip-DS/source/main.c \
  /opt/devkitpro/libnds/include/nds/arm9/video.h \
  /opt/devkitpro/libnds/include/nds/arm9/videoGL.h \
  /opt/devkitpro/libnds/include/fat.h /opt/devkitpro/libnds/include/dvm.h \
- /Users/larsen/Mobiflip-DS/source/video_ds.h \
- /Users/larsen/Mobiflip-DS/source/flipnote.h \
- /Users/larsen/Mobiflip-DS/source/rvid.h \
- /Users/larsen/Mobiflip-DS/source/mods.h \
- /Users/larsen/Mobiflip-DS/source/vxplay.h \
- /Users/larsen/Mobiflip-DS/source/pbctrl.h \
- /Users/larsen/Mobiflip-DS/source/dualplay.h
+ /opt/devkitpro/libnds/include/filesystem.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/video_ds.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/flipnote.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/rvid.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mods.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vxplay.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/pbctrl.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/dualplay.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/dpg.h \
+ /Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/fv.h
 /opt/devkitpro/libnds/include/nds.h:
 /opt/devkitpro/calico/include/calico.h:
 /opt/devkitpro/calico/include/calico/types.h:
@@ -235,10 +239,13 @@ main.o: /Users/larsen/Mobiflip-DS/source/main.c \
 /opt/devkitpro/libnds/include/nds/arm9/videoGL.h:
 /opt/devkitpro/libnds/include/fat.h:
 /opt/devkitpro/libnds/include/dvm.h:
-/Users/larsen/Mobiflip-DS/source/video_ds.h:
-/Users/larsen/Mobiflip-DS/source/flipnote.h:
-/Users/larsen/Mobiflip-DS/source/rvid.h:
-/Users/larsen/Mobiflip-DS/source/mods.h:
-/Users/larsen/Mobiflip-DS/source/vxplay.h:
-/Users/larsen/Mobiflip-DS/source/pbctrl.h:
-/Users/larsen/Mobiflip-DS/source/dualplay.h:
+/opt/devkitpro/libnds/include/filesystem.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/video_ds.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/flipnote.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/rvid.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/mods.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/vxplay.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/pbctrl.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/dualplay.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/dpg.h:
+/Volumes/SSD/larsen/Documents/Git/ds-mobiclip-player/source/fv.h:

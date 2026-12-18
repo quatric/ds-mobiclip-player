@@ -107,8 +107,14 @@ int pb_begin(PbCtrl *c, int cur, int vpf)
          * MAX_SKIP while there's still a cushion, so the picture keeps updating
          * on a merely-tight (not starving) decode. */
         if (ahead <= 0) {
-            c->skipped++;
-            return 1;
+            /* Even when starving, show a frame every MAX_SKIP+1: a decode that is
+             * chronically slower than real time must still update the picture. */
+            if (c->skipped < MAX_SKIP) {
+                c->skipped++;
+                return 1;
+            }
+            c->skipped = 0;
+            return 0;
         }
         if (ahead < lead / 2 && c->skipped < MAX_SKIP) {
             c->skipped++;

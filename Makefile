@@ -22,13 +22,13 @@ GAME_SUBTITLE2	:=	Mobiclip / video player
 ARCH	:=	-march=armv5te -mtune=arm946e-s -mthumb
 
 CFLAGS	:=	-g -Wall -O2 -ffunction-sections -fdata-sections $(ARCH)
-CFLAGS	+=	$(INCLUDE) -DARM9
+CFLAGS	+=	$(INCLUDE) -DARM9 $(CFLAGS_EXTRA)
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions
 
 ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=ds_arm9.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 
-LIBS	:= -lfat -lnds9 -lm
+LIBS	:= -lfilesystem -lfat -lnds9 -lm
 
 LIBDIRS	:=	$(LIBNDS)
 
