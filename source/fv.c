@@ -189,6 +189,20 @@ ITCM_CODE static int get_signed_varint(FvBits *br, int *value)
 {
     unsigned bit, rest = 0, code;
     int zeros = 0;
+    if (br->size_bits - br->bit_pos >= 24) {
+        /* short codes (up to 11 leading zeros) in one peek */
+        const unsigned w = peek_bits(br, br->bit_pos, 24);
+        if (w) {
+            const int lz = __builtin_clz(w) - 8;
+            if (lz <= 11) {
+                const int len = 2 * lz + 1;
+                code = w >> (24 - len);
+                br->bit_pos += len;
+                *value = (code & 1) ? (1 - (int)code) >> 1 : (int)code >> 1;
+                return 0;
+            }
+        }
+    }
     do {
         if (get_bits(br, 1, &bit) < 0 || zeros > 15) return -1;
         zeros++;
@@ -408,23 +422,38 @@ ITCM_CODE static int decode_p_frame(Fv *s, FvBits *br, int dst)
 
     if (!s->have_reference) return -1;
 
-    for (int y = 0; y < s->mb_height; y++)
-        for (int x = 0; x < s->mb_width; x++) {
-            const int mb = y * s->mb_width + x;
-            int px = median_prediction(s->mvx, s->mb_width, x, y);
-            int py = median_prediction(s->mvy, s->mb_width, x, y);
-            unsigned same;
-            if (get_bits(br, 1, &same) < 0) return -1;
-            if (!same) {
-                int dx, dy;
-                if (get_signed_varint(br, &dx) < 0 || get_signed_varint(br, &dy) < 0) return -1;
-                px += dx;
-                py += dy;
+    {
+        const int mw = s->mb_width;
+        int16_t *const mvx = s->mvx, *const mvy = s->mvy;
+        for (int y = 0; y < s->mb_height; y++)
+            for (int x = 0; x < mw; x++) {
+                const int mb = y * mw + x;
+                int px, py;
+                if (y && x && x + 1 < mw) {
+                    /* interior: median of left, above, above-right */
+                    const int ax = mvx[mb - 1], bx = mvx[mb - mw], cx = mvx[mb - mw + 1];
+                    const int ay = mvy[mb - 1], by = mvy[mb - mw], cy = mvy[mb - mw + 1];
+                    const int lox = ax < bx ? ax : bx, hix = ax < bx ? bx : ax;
+                    const int loy = ay < by ? ay : by, hiy = ay < by ? by : ay;
+                    px = cx < lox ? lox : (cx > hix ? hix : cx);
+                    py = cy < loy ? loy : (cy > hiy ? hiy : cy);
+                } else {
+                    px = median_prediction(mvx, mw, x, y);
+                    py = median_prediction(mvy, mw, x, y);
+                }
+                int same = get_bit(br);
+                if (same < 0) return -1;
+                if (!same) {
+                    int dx, dy;
+                    if (get_signed_varint(br, &dx) < 0 || get_signed_varint(br, &dy) < 0) return -1;
+                    px += dx;
+                    py += dy;
+                }
+                if (px < -32768 || px > 32767 || py < -32768 || py > 32767) return -1;
+                mvx[mb] = px;
+                mvy[mb] = py;
             }
-            if (px < -32768 || px > 32767 || py < -32768 || py > 32767) return -1;
-            s->mvx[mb] = px;
-            s->mvy[mb] = py;
-        }
+    }
 
     br->bit_pos = (br->bit_pos + 15) & ~15;
     if (br->bit_pos > br->size_bits) return -1;
