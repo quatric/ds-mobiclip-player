@@ -33,10 +33,19 @@ static unsigned rl32(FILE *f)
 #define g_r5 vid_r5
 #define g_g5 vid_g5
 #define g_b5 vid_b5
+/* BT.601 chroma contributions per raw chroma byte (same arithmetic as the generic loop). */
+static int16_t bt601_r[256], bt601_g1[256], bt601_g2[256], bt601_b[256];
 static int g_lut_ready;
 static void build_bgr555_lut(void)
 {
     vid_ds_build_lut();
+    for (int i = 0; i < 256; i++) {
+        const int c = i - 128;
+        bt601_r[i] = (91881 * c) >> 16;
+        bt601_g1[i] = -((22554 * c) >> 16);
+        bt601_g2[i] = -((46802 * c) >> 16);
+        bt601_b[i] = (116130 * c) >> 16;
+    }
     g_lut_ready = 1;
 }
 
@@ -44,10 +53,12 @@ static void build_bgr555_lut(void)
  * moflex==0 => YCgCo (native DS), else BT.601 YCbCr. Chroma-derived offsets are
  * computed once per 2x1 luma pair (YUV420P), then each channel is clamped and
  * packed with a table lookup instead of a branch. `stride` is in u16s.
+ * Only the macroblocks marked in `dirty` (16x16, `mbw` per row) are converted and
+ * then cleared; the rest of the picture is still in VRAM from an earlier frame.
  * Built in ARM mode (not THUMB): this is the hottest per-frame loop. noinline
  * keeps it a standalone ARM function (else it inlines into THUMB mods_play). */
 __attribute__((target("arm"), noinline)) static void frame_to_bgr555(const MoFrame *f, uint16_t *bgr555, int dw, int dh,
-                                                                     int stride, int half)
+                                                                     int stride, int half, uint8_t *dirty, int mbw)
 {
     const uint8_t *Y = f->data[0];
     const uint8_t *P1 = f->data[1]; /* YCgCo: Cg   | YCbCr: Cb */
@@ -56,51 +67,97 @@ __attribute__((target("arm"), noinline)) static void frame_to_bgr555(const MoFra
     int is_ycgco = !f->moflex;
     int ystep = half ? 2 : 1; /* half: convert even rows, duplicate to y+1 */
 
-    for (int y = 0; y < dh; y += ystep) {
-        const uint8_t *yr = Y + y * ls0;
-        const uint8_t *c1_row = P1 + (y >> 1) * ls1;
-        const uint8_t *c2_row = P2 + (y >> 1) * ls2;
-        uint16_t *d = bgr555 + (size_t)y * stride;
-        int dup = (half && y + 1 < dh);
-        int x = 0;
-        for (; x + 1 < dw; x += 2, d += 2) {
-            int c1 = c1_row[x >> 1] - 128;
-            int c2 = c2_row[x >> 1] - 128;
-            int rOff, gOff, bOff;
-            if (is_ycgco) { /* R=Y+(Co-Cg), G=Y+Cg, B=Y-(Cg+Co) */
-                rOff = c2 - c1;
-                gOff = c1;
-                bOff = -(c1 + c2);
-            } else { /* BT.601 */
-                rOff = (91881 * c2) >> 16;
-                gOff = -((22554 * c1) >> 16) - ((46802 * c2) >> 16);
-                bOff = (116130 * c1) >> 16;
+    for (int by = 0; by * 16 < dh; by++) {
+        const int ya = by * 16, yb = ya + 16 < dh ? ya + 16 : dh;
+        for (int bx = 0; bx * 16 < dw;) {
+            if (!dirty[by * mbw + bx]) {
+                bx++;
+                continue;
             }
-            int y0 = yr[x], y1 = yr[x + 1];
-            unsigned p0 = 0x8000 | g_b5[y0 + bOff + 256] | g_g5[y0 + gOff + 256] | g_r5[y0 + rOff + 256];
-            unsigned p1 = 0x8000 | g_b5[y1 + bOff + 256] | g_g5[y1 + gOff + 256] | g_r5[y1 + rOff + 256];
-            d[0] = p0;
-            d[1] = p1;
-            if (dup) {
-                d[stride] = p0;
-                d[stride + 1] = p1;
-            } /* line-double */
-        }
-        if (x < dw) {
-            int c1 = c1_row[x >> 1] - 128, c2 = c2_row[x >> 1] - 128, yy = yr[x];
-            int rOff, gOff, bOff;
-            if (is_ycgco) {
-                rOff = c2 - c1;
-                gOff = c1;
-                bOff = -(c1 + c2);
-            } else {
-                rOff = (91881 * c2) >> 16;
-                gOff = -((22554 * c1) >> 16) - ((46802 * c2) >> 16);
-                bOff = (116130 * c1) >> 16;
+            int bend = bx;
+            while (bend * 16 < dw && dirty[by * mbw + bend])
+                dirty[by * mbw + bend++] = 0;
+            const int xs = bx * 16, xe = bend * 16 < dw ? bend * 16 : dw;
+            bx = bend;
+
+            for (int y = ya; y < yb; y += ystep) {
+                const uint8_t *yr = Y + y * ls0;
+                const uint8_t *c1_row = P1 + (y >> 1) * ls1;
+                const uint8_t *c2_row = P2 + (y >> 1) * ls2;
+                uint16_t *d = bgr555 + (size_t)y * stride + xs;
+                int dup = (half && y + 1 < dh);
+                int x = xs;
+                if (!(((uintptr_t)d) & 2)) {
+                    /* Common case, word aligned. The three table bases are set once per chroma
+                     * pair so each channel is a single indexed load, and a pixel pair leaves in
+                     * one 32-bit store. */
+                    if (is_ycgco) {
+                        for (; x + 1 < xe; x += 2, d += 2) {
+                            const int c1 = c1_row[x >> 1] - 128;
+                            const int c2 = c2_row[x >> 1] - 128;
+                            const uint16_t *rt = g_r5 + 256 + (c2 - c1);
+                            const uint16_t *gt = g_g5 + 256 + c1;
+                            const uint16_t *bt = g_b5 + 256 - (c1 + c2);
+                            const unsigned y0 = yr[x], y1 = yr[x + 1];
+                            const uint32_t pp =
+                                (0x8000u | bt[y0] | gt[y0] | rt[y0]) | (0x8000u | bt[y1] | gt[y1] | rt[y1]) << 16;
+                            *(uint32_t *)d = pp;
+                            if (dup) *(uint32_t *)(d + stride) = pp; /* line-double */
+                        }
+                    } else {
+                        for (; x + 1 < xe; x += 2, d += 2) {
+                            const int u = c1_row[x >> 1], v = c2_row[x >> 1];
+                            const uint16_t *rt = g_r5 + 256 + bt601_r[v];
+                            const uint16_t *gt = g_g5 + 256 + bt601_g1[u] + bt601_g2[v];
+                            const uint16_t *bt = g_b5 + 256 + bt601_b[u];
+                            const unsigned y0 = yr[x], y1 = yr[x + 1];
+                            const uint32_t pp =
+                                (0x8000u | bt[y0] | gt[y0] | rt[y0]) | (0x8000u | bt[y1] | gt[y1] | rt[y1]) << 16;
+                            *(uint32_t *)d = pp;
+                            if (dup) *(uint32_t *)(d + stride) = pp;
+                        }
+                    }
+                }
+                for (; x + 1 < xe; x += 2, d += 2) {
+                    int c1 = c1_row[x >> 1] - 128;
+                    int c2 = c2_row[x >> 1] - 128;
+                    int rOff, gOff, bOff;
+                    if (is_ycgco) { /* R=Y+(Co-Cg), G=Y+Cg, B=Y-(Cg+Co) */
+                        rOff = c2 - c1;
+                        gOff = c1;
+                        bOff = -(c1 + c2);
+                    } else { /* BT.601 */
+                        rOff = (91881 * c2) >> 16;
+                        gOff = -((22554 * c1) >> 16) - ((46802 * c2) >> 16);
+                        bOff = (116130 * c1) >> 16;
+                    }
+                    int y0 = yr[x], y1 = yr[x + 1];
+                    unsigned p0 = 0x8000 | g_b5[y0 + bOff + 256] | g_g5[y0 + gOff + 256] | g_r5[y0 + rOff + 256];
+                    unsigned p1 = 0x8000 | g_b5[y1 + bOff + 256] | g_g5[y1 + gOff + 256] | g_r5[y1 + rOff + 256];
+                    d[0] = p0;
+                    d[1] = p1;
+                    if (dup) {
+                        d[stride] = p0;
+                        d[stride + 1] = p1;
+                    } /* line-double */
+                }
+                if (x < xe) {
+                    int c1 = c1_row[x >> 1] - 128, c2 = c2_row[x >> 1] - 128, yy = yr[x];
+                    int rOff, gOff, bOff;
+                    if (is_ycgco) {
+                        rOff = c2 - c1;
+                        gOff = c1;
+                        bOff = -(c1 + c2);
+                    } else {
+                        rOff = (91881 * c2) >> 16;
+                        gOff = -((22554 * c1) >> 16) - ((46802 * c2) >> 16);
+                        bOff = (116130 * c1) >> 16;
+                    }
+                    unsigned p = 0x8000 | g_b5[yy + bOff + 256] | g_g5[yy + gOff + 256] | g_r5[yy + rOff + 256];
+                    d[0] = p;
+                    if (dup) d[stride] = p;
+                }
             }
-            unsigned p = 0x8000 | g_b5[yy + bOff + 256] | g_g5[yy + gOff + 256] | g_r5[yy + rOff + 256];
-            d[0] = p;
-            if (dup) d[stride] = p;
         }
     }
 }
@@ -300,6 +357,8 @@ int mods_play(const char *path)
     if (!g_lut_ready) build_bgr555_lut();
     vid_ds_clear();
 
+    int last_half = 0;
+    const int dec_h = ch;
     PbCtrl ctrl;
     if (sx_on || ma_on)
         pb_init_audio(&ctrl, nframes, (int)arate);
@@ -355,7 +414,15 @@ int mods_play(const char *path)
         if (!skip) {
             int stride;
             uint16_t *fb = vid_ds_lock_top(dw, dh, &stride);
-            if (fb) frame_to_bgr555(out, fb, dw, dh, stride, ctrl.half_res);
+            if (fb) {
+                int mbw;
+                uint8_t *dirty = mobi_dirty(dec, &mbw);
+                /* the line-doubled and the full picture differ below the first row of
+                 * each pair: redraw everything when the mode flips */
+                if (ctrl.half_res != last_half) memset(dirty, 1, (size_t)mbw * (dec_h / 16));
+                last_half = ctrl.half_res;
+                frame_to_bgr555(out, fb, dw, dh, stride, ctrl.half_res, dirty, mbw);
+            }
         }
 #if MODS_PROFILE
         u32 pt2 = cpuGetTiming();

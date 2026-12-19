@@ -34,4 +34,9 @@ int mobi_decode(MobiDecoder *d, const uint8_t *data, int size, MoFrame **out);
  * the original packet (see libavcodec/mobiclip.c mobiclip_consumed_bytes). */
 int mobi_consumed_bytes(MobiDecoder *d);
 
+/* One byte per 16x16 macroblock, row-major (*mb_w per row): 1 where the picture differs from
+ * the one the screen last showed. The decoder only ever sets entries; the player clears them
+ * once it has converted the macroblock (set them all again to force a full redraw). */
+uint8_t *mobi_dirty(MobiDecoder *d, int *mb_w);
+
 #endif

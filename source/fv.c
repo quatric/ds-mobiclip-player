@@ -37,8 +37,11 @@ typedef struct {
     uint8_t max_run[2][32];
     uint8_t vlc_index[1 << FV_VLC_BITS];
     uint8_t vlc_len[1 << FV_VLC_BITS];
+    uint16_t vlc_fast[256]; /* codes of up to 8 bits: length << 8 | index; 0 = use the full tables */
     int width, height, mb_width, mb_height;
     int ref_index, have_reference;
+    uint8_t *scratch;        /* 3 blocks per macroblock built during a P-frame */
+    uint8_t *mbmask, *dirty; /* planes rebuilt this frame; blocks the screen has yet to see */
 } Fv;
 
 static inline int clip(int v, int lo, int hi)
@@ -66,13 +69,29 @@ static int get_bits(FvBits *br, int n, unsigned *value)
     return 0;
 }
 
-static int get_vlc(const Fv *s, FvBits *br, int allow_escape)
+/* One bit, or -1 past the end of the packet. */
+static inline int get_bit(FvBits *br)
+{
+    const int pos = br->bit_pos;
+    if (pos >= br->size_bits) return -1;
+    br->bit_pos = pos + 1;
+    return (*(const fv_u16 *)(br->data + (pos >> 4) * 2) >> (15 - (pos & 15))) & 1;
+}
+
+ITCM_CODE static int get_vlc(const Fv *s, FvBits *br, int allow_escape)
 {
     const int left = br->size_bits - br->bit_pos;
     unsigned window;
-    if (left >= FV_VLC_BITS)
+    if (left >= FV_VLC_BITS) {
         window = peek_bits(br, br->bit_pos, FV_VLC_BITS);
-    else if (left > 0)
+        /* the two 4KB tables thrash the 4KB data cache; nearly every code is short enough
+         * for this 512 byte one */
+        const unsigned e = s->vlc_fast[window >> (FV_VLC_BITS - 8)];
+        if (e && ((e & 0xFF) != 102 || allow_escape)) {
+            br->bit_pos += e >> 8;
+            return e & 0xFF;
+        }
+    } else if (left > 0)
         window = peek_bits(br, br->bit_pos, left) << (FV_VLC_BITS - left);
     else
         return -1;
@@ -82,7 +101,7 @@ static int get_vlc(const Fv *s, FvBits *br, int allow_escape)
     return s->vlc_index[window];
 }
 
-static int decode_base(const Fv *s, FvBits *br, int *last, int *run, int *level)
+ITCM_CODE static int decode_base(const Fv *s, FvBits *br, int *last, int *run, int *level)
 {
     unsigned sign;
     int code = get_vlc(s, br, 0);
@@ -93,7 +112,7 @@ static int decode_base(const Fv *s, FvBits *br, int *last, int *run, int *level)
     return 0;
 }
 
-static int decode_dct(Fv *s, FvBits *br, int coeff[64])
+ITCM_CODE static int decode_dct(Fv *s, FvBits *br, int coeff[64])
 {
     int pos = 0;
     memset(coeff, 0, 64 * sizeof(*coeff));
@@ -101,6 +120,32 @@ static int decode_dct(Fv *s, FvBits *br, int coeff[64])
         unsigned bit;
         int code, last, run, level;
 
+        {
+            /* Common case with no calls: a short code and its sign bit, all in registers.
+             * The packet is zero padded, so reading a little past the end is harmless; a
+             * position past the end is caught by the bounds test. */
+            const int pos0 = br->bit_pos;
+            if (pos0 + 12 + 1 <= br->size_bits) {
+                const fv_u16 *q = (const fv_u16 *)(br->data + (pos0 >> 4) * 2);
+                const int off = pos0 & 15;
+                const uint32_t v = ((uint32_t)q[0] << 16 | q[1]) << off | (uint32_t)q[2] >> (16 - off);
+                const unsigned e = s->vlc_fast[v >> 24];
+                const int len = e >> 8;
+                if (e && (e & 0xFF) != 102 && pos0 + len + 1 <= br->size_bits) {
+                    code = e & 0xFF;
+                    level = fv_intra_level[code];
+                    if ((v << len) >> 31) level = -level;
+                    run = fv_intra_run[code];
+                    br->bit_pos = pos0 + len + 1;
+                    if (run > 63 - pos) return -1;
+                    pos += run;
+                    coeff[pos] = level;
+                    if (code >= 67) return 0;
+                    if (++pos >= 64) return -1;
+                    continue;
+                }
+            }
+        }
         code = get_vlc(s, br, 1);
         if (code < 0) return -1;
         if (code != 102) {
@@ -140,7 +185,7 @@ static int decode_dct(Fv *s, FvBits *br, int coeff[64])
     }
 }
 
-static int get_signed_varint(FvBits *br, int *value)
+ITCM_CODE static int get_signed_varint(FvBits *br, int *value)
 {
     unsigned bit, rest = 0, code;
     int zeros = 0;
@@ -171,7 +216,7 @@ static inline void put_group(uint8_t *plane, int stride, int x, int y, const uin
     plane[(y + 2) * stride + x + 2] = src[3];
 }
 
-static void idct4(const int dct[4], const uint8_t pred[4], uint8_t dst[4])
+ITCM_CODE static void idct4(const int dct[4], const uint8_t pred[4], uint8_t dst[4])
 {
     const int r0 = dct[0] + 16;
     const int t0 = r0 + dct[1];
@@ -186,8 +231,8 @@ static void idct4(const int dct[4], const uint8_t pred[4], uint8_t dst[4])
 
 static const int dequant[4] = {32, 23, 23, 64};
 
-static void reconstruct_intra(uint8_t *dst, const uint8_t *green, int stride, int mbx, int mby, const int coeff[64],
-                              int green_plane)
+ITCM_CODE static void reconstruct_intra(uint8_t *dst, const uint8_t *green, int stride, int mbx, int mby,
+                                        const int coeff[64], int green_plane)
 {
     uint8_t pred[4], out[4];
     int group = 0;
@@ -238,7 +283,7 @@ static inline uint32_t ld32(const uint8_t *p)
     return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-static void motion_tile(const uint8_t *src, int width, int height, int hx, int hy, uint8_t dst[64])
+ITCM_CODE static void motion_tile(const uint8_t *src, int width, int height, int hx, int hy, uint8_t dst[64])
 {
     const int fx = hx & 1, fy = hy & 1;
     const int x0 = hx >> 1, y0 = hy >> 1;
@@ -286,8 +331,8 @@ static void motion_tile(const uint8_t *src, int width, int height, int hx, int h
     }
 }
 
-static void reconstruct_residual(uint8_t *dst, int stride, int mbx, int mby, const uint8_t pred[64],
-                                 const int coeff[64])
+ITCM_CODE static void reconstruct_residual(uint8_t *dst, int stride, int mbx, int mby, const uint8_t pred[64],
+                                           const int coeff[64])
 {
     /* The 8x8 block is 16 groups of 4 samples (x, x+2, y, y+2); the groups sit at
      * x in {0,1,4,5}, y in {0,1,4,5}, numbered quadrant by quadrant. */
@@ -296,12 +341,21 @@ static void reconstruct_residual(uint8_t *dst, int stride, int mbx, int mby, con
     uint8_t *d0 = dst + mby * stride + mbx;
     for (int group = 0; group < 16; group++) {
         const int o = gy[group] * 8 + gx[group];
-        const int dct0 = coeff[group] * dequant[0], dct1 = coeff[16 + group] * dequant[1];
-        const int dct2 = coeff[32 + group] * dequant[2], dct3 = coeff[48 + group] * dequant[3];
+        const int c0 = coeff[group], c1 = coeff[16 + group], c2 = coeff[32 + group], c3 = coeff[48 + group];
+        uint8_t *d = d0 + gy[group] * stride + gx[group];
+        if (!(c0 | c1 | c2 | c3)) {
+            /* nothing coded for this group: the prediction with its low bits dropped */
+            d[0] = pred[o] & 0xF8;
+            d[2] = pred[o + 2] & 0xF8;
+            d[2 * stride] = pred[o + 16] & 0xF8;
+            d[2 * stride + 2] = pred[o + 18] & 0xF8;
+            continue;
+        }
+        const int dct0 = c0 * dequant[0], dct1 = c1 * dequant[1];
+        const int dct2 = c2 * dequant[2], dct3 = c3 * dequant[3];
         const int r0 = dct0 + 16;
         const int t0 = r0 + dct1, t2 = r0 - dct1;
         const int t1 = dct2 + dct3, t3 = dct2 - dct3;
-        uint8_t *d = d0 + gy[group] * stride + gx[group];
         d[0] = clip((pred[o] >> 3) + ((t0 + t1) >> 5), 0, 31) << 3;
         d[2] = clip((pred[o + 2] >> 3) + ((t0 - t1) >> 5), 0, 31) << 3;
         d[2 * stride] = clip((pred[o + 16] >> 3) + ((t2 + t3) >> 5), 0, 31) << 3;
@@ -309,7 +363,7 @@ static void reconstruct_residual(uint8_t *dst, int stride, int mbx, int mby, con
     }
 }
 
-static int median_prediction(const int16_t *vectors, int mb_width, int x, int y)
+ITCM_CODE static int median_prediction(const int16_t *vectors, int mb_width, int x, int y)
 {
     int values[3], n = 0;
     if (x) values[n++] = vectors[y * mb_width + x - 1];
@@ -328,7 +382,7 @@ static int median_prediction(const int16_t *vectors, int mb_width, int x, int y)
     return values[n / 2];
 }
 
-static int decode_i_frame(Fv *s, FvBits *br, int dst)
+ITCM_CODE static int decode_i_frame(Fv *s, FvBits *br, int dst)
 {
     int last_gdc = 0;
     int coeff[64];
@@ -346,7 +400,7 @@ static int decode_i_frame(Fv *s, FvBits *br, int dst)
     return 0;
 }
 
-static int decode_p_frame(Fv *s, FvBits *br, int dst)
+ITCM_CODE static int decode_p_frame(Fv *s, FvBits *br, int dst)
 {
     const int mb_count = s->mb_width * s->mb_height;
     const int ref = s->ref_index;
@@ -375,31 +429,41 @@ static int decode_p_frame(Fv *s, FvBits *br, int dst)
     br->bit_pos = (br->bit_pos + 15) & ~15;
     if (br->bit_pos > br->size_bits) return -1;
 
+    /* Decoded in place: every block that changes is built in a scratch slot (it may read
+     * anywhere in the reference, which must stay intact for the whole pass) and copied
+     * into the planes afterwards. A block with a zero vector and no residual is the
+     * reference unchanged: it costs nothing here and does not need converting for the
+     * screen again. */
+    uint8_t *const scratch = s->scratch;
+    uint8_t *const mask = s->mbmask;
     for (int mb = 0; mb < mb_count; mb++) {
         const int x = (mb % s->mb_width) * 8;
         const int y = (mb / s->mb_width) * 8;
-        unsigned intra;
+        int intra;
+        uint8_t *const slot = scratch + mb * 192;
 
-        if (get_bits(br, 1, &intra) < 0) return -1;
+        mask[mb] = 0;
+        if ((intra = get_bit(br)) < 0) return -1;
         if (intra) {
-            uint8_t local[3][64];
             if (decode_dct(s, br, coeff) < 0) return -1;
-            reconstruct_intra(local[1], NULL, 8, 0, 0, coeff, 1);
+            reconstruct_intra(slot + 64, NULL, 8, 0, 0, coeff, 1);
             if (decode_dct(s, br, coeff) < 0) return -1;
-            reconstruct_intra(local[0], local[1], 8, 0, 0, coeff, 0);
+            reconstruct_intra(slot, slot + 64, 8, 0, 0, coeff, 0);
             if (decode_dct(s, br, coeff) < 0) return -1;
-            reconstruct_intra(local[2], local[1], 8, 0, 0, coeff, 0);
-            for (int p = 0; p < 3; p++)
-                for (int row = 0; row < 8; row++)
-                    memcpy(s->plane[dst][p] + (y + row) * s->width + x, local[p] + row * 8, 8);
+            reconstruct_intra(slot + 128, slot + 64, 8, 0, 0, coeff, 0);
+            mask[mb] = 7;
         } else {
             static const uint8_t plane_order[3] = {1, 0, 2};
+            const int still = !(s->mvx[mb] | s->mvy[mb]);
             for (int component = 0; component < 3; component++) {
                 uint8_t pred[64] __attribute__((aligned(4)));
-                unsigned coded;
+                int coded;
                 const int p = plane_order[component];
+                uint8_t *const out = slot + p * 64;
 
-                if (get_bits(br, 1, &coded) < 0) return -1;
+                if ((coded = get_bit(br)) < 0) return -1;
+                if (!coded && still) continue;
+                mask[mb] |= 1 << p;
                 {
                     const int hx = 2 * x + s->mvx[mb], hy = 2 * y + s->mvy[mb];
                     const int x0 = hx >> 1, y0 = hy >> 1;
@@ -408,10 +472,9 @@ static int decode_p_frame(Fv *s, FvBits *br, int dst)
                      * clear), so skip the intermediate prediction buffer. */
                     if (!coded && !((hx | hy) & 1) && x0 >= 0 && y0 >= 0 && x0 + 7 < s->width && y0 + 7 < s->height) {
                         const uint8_t *sp = s->plane[ref][p] + y0 * s->width + x0;
-                        uint8_t *d = s->plane[dst][p] + y * s->width + x;
-                        for (int row = 0; row < 8; row++, sp += s->width, d += s->width) {
-                            ((uint32_t *)d)[0] = ld32(sp);
-                            ((uint32_t *)d)[1] = ld32(sp + 4);
+                        for (int row = 0; row < 8; row++, sp += s->width) {
+                            ((uint32_t *)out)[2 * row] = ld32(sp);
+                            ((uint32_t *)out)[2 * row + 1] = ld32(sp + 4);
                         }
                         continue;
                     }
@@ -420,21 +483,30 @@ static int decode_p_frame(Fv *s, FvBits *br, int dst)
                 if (!coded) {
                     /* No residual: the transform of zero adds nothing, so the block is the
                      * prediction with its low 3 bits dropped (samples are 5 bits << 3). */
-                    uint8_t *d = s->plane[dst][p] + y * s->width + x;
-                    for (int row = 0; row < 8; row++, d += s->width) {
-                        uint32_t a0, a1;
-                        memcpy(&a0, pred + row * 8, 4);
-                        memcpy(&a1, pred + row * 8 + 4, 4);
-                        a0 &= 0xF8F8F8F8u;
-                        a1 &= 0xF8F8F8F8u;
-                        memcpy(d, &a0, 4);
-                        memcpy(d + 4, &a1, 4);
-                    }
+                    for (int row = 0; row < 16; row++)
+                        ((uint32_t *)out)[row] = ((const uint32_t *)pred)[row] & 0xF8F8F8F8u;
                     continue;
                 }
-                memset(coeff, 0, sizeof(coeff));
-                if (decode_dct(s, br, coeff) < 0) return -1;
-                reconstruct_residual(s->plane[dst][p], s->width, x, y, pred, coeff);
+                if (decode_dct(s, br, coeff) < 0) return -1; /* clears coeff itself */
+                reconstruct_residual(out, 8, 0, 0, pred, coeff);
+            }
+        }
+    }
+
+    for (int mb = 0; mb < mb_count; mb++) {
+        const int m = mask[mb];
+        if (!m) continue;
+        const int x = (mb % s->mb_width) * 8;
+        const int y = (mb / s->mb_width) * 8;
+        const uint8_t *slot = scratch + mb * 192;
+        s->dirty[mb] = 1;
+        for (int p = 0; p < 3; p++) {
+            if (!(m & (1 << p))) continue;
+            uint8_t *d = s->plane[dst][p] + y * s->width + x;
+            const uint32_t *sp = (const uint32_t *)(slot + p * 64);
+            for (int row = 0; row < 8; row++, d += s->width) {
+                ((uint32_t *)d)[0] = sp[2 * row];
+                ((uint32_t *)d)[1] = sp[2 * row + 1];
             }
         }
     }
@@ -451,9 +523,13 @@ static Fv *fv_open(int w, int h)
     s->mb_width = w / 8;
     s->mb_height = h / 8;
     size_t psz = (size_t)w * h;
-    for (int f = 0; f < 2; f++)
-        for (int p = 0; p < 3; p++)
-            if (!(s->plane[f][p] = malloc(psz))) return NULL; /* leaks on OOM; the caller exits playback anyway */
+    for (int p = 0; p < 3; p++)
+        if (!(s->plane[0][p] = calloc(1, psz))) return NULL; /* leaks on OOM; the caller exits playback anyway */
+    s->scratch = malloc((size_t)s->mb_width * s->mb_height * 192);
+    s->mbmask = calloc(s->mb_width * s->mb_height, 1);
+    s->dirty = malloc(s->mb_width * s->mb_height);
+    if (!s->scratch || !s->mbmask || !s->dirty) return NULL;
+    memset(s->dirty, 1, s->mb_width * s->mb_height);
     s->mvx = calloc(s->mb_width * s->mb_height, sizeof(int16_t));
     s->mvy = calloc(s->mb_width * s->mb_height, sizeof(int16_t));
     if (!s->mvx || !s->mvy) return NULL;
@@ -472,6 +548,9 @@ static Fv *fv_open(int w, int h)
             s->vlc_index[first + j] = i;
             s->vlc_len[first + j] = len;
         }
+        if (len <= 8)
+            for (int j = 0; j < 1 << (8 - len); j++)
+                s->vlc_fast[(first >> (FV_VLC_BITS - 8)) + j] = len << 8 | i;
     }
     return s;
 }
@@ -479,9 +558,11 @@ static Fv *fv_open(int w, int h)
 static void fv_close(Fv *s)
 {
     if (!s) return;
-    for (int f = 0; f < 2; f++)
-        for (int p = 0; p < 3; p++)
-            free(s->plane[f][p]);
+    for (int p = 0; p < 3; p++)
+        free(s->plane[0][p]);
+    free(s->scratch);
+    free(s->mbmask);
+    free(s->dirty);
     free(s->mvx);
     free(s->mvy);
     free(s);
@@ -493,13 +574,14 @@ static int fv_decode(Fv *s, const uint8_t *data, int size)
 {
     FvBits br = {data, size * 8, 0};
     unsigned p_frame, q;
-    int dst = s->have_reference ? s->ref_index ^ 1 : 0;
+    int dst = 0; /* single set of planes, decoded in place */
     int ret;
 
     if (size < 2 || (size & 1) || get_bits(&br, 1, &p_frame) < 0) return -1;
     if (!p_frame) {
         if (get_bits(&br, 6, &q) < 0) return -1;
         ret = decode_i_frame(s, &br, dst);
+        memset(s->dirty, 1, s->mb_width * s->mb_height);
     } else {
         ret = decode_p_frame(s, &br, dst);
     }
@@ -522,16 +604,52 @@ static unsigned rl16(FILE *f)
     return b[0] | (b[1] << 8);
 }
 
-/* Planes -> BGR555 straight into the top-screen framebuffer. */
-__attribute__((target("arm"), noinline)) static void frame_to_bgr555(const Fv *s, int idx, uint16_t *dst, int dw,
-                                                                     int dh, int stride)
+/* Planes -> BGR555 straight into the top-screen framebuffer. Only the blocks that
+ * changed since the last time the screen was written are converted (runs of
+ * neighbouring blocks go through together); the rest of the picture is still in VRAM. */
+ITCM_CODE __attribute__((target("arm"), noinline)) static void frame_to_bgr555(Fv *s, int idx, uint16_t *dst, int dw,
+                                                                               int dh, int stride)
 {
     const uint8_t *r = s->plane[idx][0], *g = s->plane[idx][1], *b = s->plane[idx][2];
-    for (int y = 0; y < dh; y++) {
-        const uint8_t *rr = r + y * s->width, *gr = g + y * s->width, *br = b + y * s->width;
-        uint16_t *d = dst + (size_t)y * stride;
-        for (int x = 0; x < dw; x++)
-            d[x] = 0x8000 | (rr[x] >> 3) | ((gr[x] >> 3) << 5) | ((br[x] >> 3) << 10);
+    for (int by = 0; by < s->mb_height && by * 8 < dh; by++) {
+        const int rows = dh - by * 8 < 8 ? dh - by * 8 : 8;
+        uint8_t *const dirty = s->dirty + by * s->mb_width;
+        for (int bx = 0; bx < s->mb_width;) {
+            if (!dirty[bx]) {
+                bx++;
+                continue;
+            }
+            int end = bx;
+            while (end < s->mb_width && dirty[end])
+                dirty[end++] = 0;
+            const int x0 = bx * 8, x1 = end * 8 < dw ? end * 8 : dw;
+            bx = end;
+            if (x1 <= x0) continue;
+            for (int row = 0; row < rows; row++) {
+                const size_t o = (size_t)(by * 8 + row) * s->width;
+                const uint8_t *rr = r + o, *gr = g + o, *br = b + o;
+                uint16_t *d = dst + (size_t)(by * 8 + row) * stride;
+                int x = x0;
+                if (!(((uintptr_t)d) & 2)) {
+                    for (; x + 3 < x1; x += 4) {
+                        const uint32_t rw = *(const uint32_t *)(rr + x) & 0xF8F8F8F8u;
+                        const uint32_t gw = *(const uint32_t *)(gr + x) & 0xF8F8F8F8u;
+                        const uint32_t bw = *(const uint32_t *)(br + x) & 0xF8F8F8F8u;
+                        /* bytes 0,1 -> low word, bytes 2,3 -> high word */
+                        const uint32_t lo = ((rw >> 3) & 0x1Fu) | ((rw << 5) & 0x1F0000u) | ((gw << 2) & 0x3E0u) |
+                                            ((gw << 10) & 0x3E00000u) | ((bw << 7) & 0x7C00u) |
+                                            ((bw << 15) & 0x7C000000u) | 0x80008000u;
+                        const uint32_t hi = ((rw >> 19) & 0x1Fu) | ((rw >> 11) & 0x1F0000u) | ((gw >> 14) & 0x3E0u) |
+                                            ((gw >> 6) & 0x3E00000u) | ((bw >> 9) & 0x7C00u) |
+                                            ((bw >> 1) & 0x7C000000u) | 0x80008000u;
+                        ((uint32_t *)(d + x))[0] = lo;
+                        ((uint32_t *)(d + x))[1] = hi;
+                    }
+                }
+                for (; x < x1; x++)
+                    d[x] = 0x8000 | (rr[x] >> 3) | ((gr[x] >> 3) << 5) | ((br[x] >> 3) << 10);
+            }
+        }
     }
 }
 
@@ -550,7 +668,7 @@ static const int16_t adpcm_step[89] = {
     2272, 2499,  2749,  3024,  3327,  3660,  4026,  4428,  4871,  5358,  5894,  6484,  7132,  7845, 8630,
     9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767};
 
-static void adpcm_block(const uint8_t *src, int16_t *dst)
+ITCM_CODE static void adpcm_block(const uint8_t *src, int16_t *dst)
 {
     int last = (int16_t)(src[0] | src[1] << 8);
     int index = src[2] | src[3] << 8;
@@ -566,7 +684,7 @@ static void adpcm_block(const uint8_t *src, int16_t *dst)
 
 /* Decode `blocks` frames of audio (channels interleaved per block) and push the
  * mono downmix to the sound stream. */
-static void push_audio(const uint8_t *abuf, int blocks, int channels)
+ITCM_CODE static void push_audio(const uint8_t *abuf, int blocks, int channels)
 {
     int16_t l[FV_BLOCK_SAMPLES], r[FV_BLOCK_SAMPLES];
     for (int b = 0; b < blocks; b++) {

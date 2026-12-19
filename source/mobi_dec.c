@@ -275,6 +275,9 @@ struct MobiDecoder {
     uint8_t pre[32];
     MotionXY *motion;
     int motion_size;
+    uint8_t *dirty; /* per 16x16 macroblock: changed since the player last cleared it */
+    int mb_w;
+    int nonstatic; /* set by predict_motion when a block is not a plain copy of the previous picture */
 };
 
 /* VLC tables (built once) */
@@ -926,6 +929,7 @@ __attribute__((target("arm"))) static int predict_motion(MobiDecoder *s, int wid
 
         motion[offsetm].x = mv.x;
         motion[offsetm].y = mv.y;
+        if (mv.x | mv.y || sidx != (s->current_pic + 5) % 6) s->nonstatic = 1;
 
         for (int i = 0; i < 3; i++) {
             int method, src_linesize, dst_linesize;
@@ -955,6 +959,27 @@ __attribute__((target("arm"))) static int predict_motion(MobiDecoder *s, int wid
             src = s->pic[sidx].data[i] + offsetx + (mv.x >> 1) + (offsety + (mv.y >> 1)) * src_linesize;
             switch (method) {
             case 0:
+                if (!(((uintptr_t)src | (uintptr_t)dst | src_linesize | dst_linesize | width) & 3)) {
+                    /* aligned (always so for a zero vector): straight word copy, no call */
+                    const int nw = width >> 2;
+                    for (int y = 0; y < height; y++) {
+                        const uint32_t *sw = (const uint32_t *)src;
+                        uint32_t *dw = (uint32_t *)dst;
+                        if (nw == 4) {
+                            const uint32_t w0 = sw[0], w1 = sw[1], w2 = sw[2], w3 = sw[3];
+                            dw[0] = w0;
+                            dw[1] = w1;
+                            dw[2] = w2;
+                            dw[3] = w3;
+                        } else {
+                            for (int k = 0; k < nw; k++)
+                                dw[k] = sw[k];
+                        }
+                        dst += dst_linesize;
+                        src += src_linesize;
+                    }
+                    break;
+                }
                 for (int y = 0; y < height; y++) {
                     memcpy(dst, src, width); /* full-pel: word-copied block */
                     dst += dst_linesize;
@@ -1036,6 +1061,7 @@ int mobi_decode(MobiDecoder *s, const uint8_t *data, int size, MoFrame **out)
         s->dct_tab_idx = br_get1(gb);
         if (setup_qtables(s, br_get(gb, 6)) < 0) return -1;
 
+        memset(s->dirty, 1, s->mb_w * (s->height / 16));
         for (int y = 0; y < s->height; y += 16)
             for (int x = 0; x < s->width; x += 16)
                 if (decode_macroblock(s, frame, x, y, br_get1(gb)) < 0) return -1;
@@ -1056,13 +1082,16 @@ int mobi_decode(MobiDecoder *s, const uint8_t *data, int size, MoFrame **out)
 
                 idx = minivlc_get(gb, &mv_vlc[s->moflex][0]);
                 if (idx == 6 || idx == 7) {
+                    s->dirty[(y / 16) * s->mb_w + x / 16] = 1;
                     if (decode_macroblock(s, frame, x, y, idx == 7) < 0) return -1;
                 } else {
                     int flags, idx2;
+                    s->nonstatic = 0;
                     if (predict_motion(s, 16, 16, idx, x / 16 + 2, x, y) < 0) return -1;
                     idx2 = br_get_ue(gb);
                     if (idx2 >= (int)FF_ARRAY_ELEMS(pframe_block8x8_coefficients_tab)) return -1;
                     flags = pframe_block8x8_coefficients_tab[idx2];
+                    s->dirty[(y / 16) * s->mb_w + x / 16] |= s->nonstatic || flags;
 
                     for (int sy = y; sy < y + 16; sy += 8)
                         for (int sx = x; sx < x + 16; sx += 8) {
@@ -1113,6 +1142,10 @@ MobiDecoder *mobi_open(int width, int height)
         return NULL;
     }
     s->motion_size = (width / 16 + 3) * sizeof(MotionXY);
+    s->mb_w = width / 16;
+    s->dirty = malloc((size_t)s->mb_w * (height / 16));
+    if (!s->dirty) goto fail;
+    memset(s->dirty, 1, (size_t)s->mb_w * (height / 16));
 
     for (int i = 0; i < 6; i++) {
         s->pic[i].width = width;
@@ -1127,6 +1160,12 @@ fail:
     return NULL;
 }
 
+uint8_t *mobi_dirty(MobiDecoder *s, int *mb_w)
+{
+    *mb_w = s->mb_w;
+    return s->dirty;
+}
+
 int mobi_consumed_bytes(MobiDecoder *s)
 {
     return (s->gb.pos + 15) / 16 * 2;
@@ -1139,6 +1178,7 @@ void mobi_close(MobiDecoder *s)
         for (int p = 0; p < 3; p++)
             free(s->pic_alloc[i][p]);
     free(s->motion);
+    free(s->dirty);
     free(s->bitstream);
     free(s);
 }
