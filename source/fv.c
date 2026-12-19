@@ -352,17 +352,20 @@ ITCM_CODE static void reconstruct_residual(uint8_t *dst, int stride, int mbx, in
      * x in {0,1,4,5}, y in {0,1,4,5}, numbered quadrant by quadrant. */
     static const uint8_t gx[16] = {0, 1, 0, 1, 4, 5, 4, 5, 0, 1, 0, 1, 4, 5, 4, 5};
     static const uint8_t gy[16] = {0, 0, 1, 1, 0, 0, 1, 1, 4, 4, 5, 5, 4, 4, 5, 5};
-    uint8_t *d0 = dst + mby * stride + mbx;
+    /* built in a small local block, then written out a word at a time */
+    uint8_t blk[64] __attribute__((aligned(4)));
+    uint8_t *const d0 = blk;
+    const int bstride = 8;
     for (int group = 0; group < 16; group++) {
         const int o = gy[group] * 8 + gx[group];
         const int c0 = coeff[group], c1 = coeff[16 + group], c2 = coeff[32 + group], c3 = coeff[48 + group];
-        uint8_t *d = d0 + gy[group] * stride + gx[group];
+        uint8_t *d = d0 + gy[group] * bstride + gx[group];
         if (!(c0 | c1 | c2 | c3)) {
             /* nothing coded for this group: the prediction with its low bits dropped */
             d[0] = pred[o] & 0xF8;
             d[2] = pred[o + 2] & 0xF8;
-            d[2 * stride] = pred[o + 16] & 0xF8;
-            d[2 * stride + 2] = pred[o + 18] & 0xF8;
+            d[2 * bstride] = pred[o + 16] & 0xF8;
+            d[2 * bstride + 2] = pred[o + 18] & 0xF8;
             continue;
         }
         const int dct0 = c0 * dequant[0], dct1 = c1 * dequant[1];
@@ -372,11 +375,17 @@ ITCM_CODE static void reconstruct_residual(uint8_t *dst, int stride, int mbx, in
         const int t1 = dct2 + dct3, t3 = dct2 - dct3;
         d[0] = clip((pred[o] >> 3) + ((t0 + t1) >> 5), 0, 31) << 3;
         d[2] = clip((pred[o + 2] >> 3) + ((t0 - t1) >> 5), 0, 31) << 3;
-        d[2 * stride] = clip((pred[o + 16] >> 3) + ((t2 + t3) >> 5), 0, 31) << 3;
-        d[2 * stride + 2] = clip((pred[o + 18] >> 3) + ((t2 - t3) >> 5), 0, 31) << 3;
+        d[2 * bstride] = clip((pred[o + 16] >> 3) + ((t2 + t3) >> 5), 0, 31) << 3;
+        d[2 * bstride + 2] = clip((pred[o + 18] >> 3) + ((t2 - t3) >> 5), 0, 31) << 3;
+    }
+    {
+        uint8_t *o = dst + mby * stride + mbx;
+        for (int row = 0; row < 8; row++, o += stride) {
+            ((uint32_t *)o)[0] = ((const uint32_t *)blk)[2 * row];
+            ((uint32_t *)o)[1] = ((const uint32_t *)blk)[2 * row + 1];
+        }
     }
 }
-
 ITCM_CODE static int median_prediction(const int16_t *vectors, int mb_width, int x, int y)
 {
     int values[3], n = 0;
