@@ -26,8 +26,8 @@
 /* VX's YCoCg-style YUV420P -> BGR555 straight into the framebuffer through the
  * shared clamp/pack tables (the same result as the RGB24 path, which clamped to
  * 8 bits and then dropped the low 3). Chroma is shared between 2x2 pixels. */
-VX_ARM static void yuv_rect(const uint8_t *Y, const uint8_t *U, const uint8_t *V, int pw, int rw, int rh, uint16_t *dst,
-                            int stride)
+ITCM_CODE VX_ARM static void yuv_rect(const uint8_t *Y, const uint8_t *U, const uint8_t *V, int pw, int rw, int rh,
+                                      uint16_t *dst, int stride)
 {
     if (!(((uintptr_t)Y | (uintptr_t)dst | (unsigned)pw | (unsigned)rw | (unsigned)stride) & 3)) {
         /* word-aligned: four pixels (two chroma pairs) per step, Y read as words, pixels written in pairs */

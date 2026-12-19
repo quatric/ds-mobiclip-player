@@ -176,13 +176,13 @@ static inline void coeff_uv_set(VXDecCtx *c, int x, int y, int val)
 }
 
 /* ---- 4x4 intra prediction ---- */
-static void pred4x4_vertical(VXDecCtx *c, int x, int y)
+ITCM_CODE static void pred4x4_vertical(VXDecCtx *c, int x, int y)
 {
     for (int j = 0; j < 4; j++)
         for (int i = 0; i < 4; i++)
             dst_set(c, 0, x + i, y + j, dst_get(c, 0, x + i, y - 1));
 }
-static void pred4x4_horizontal(VXDecCtx *c, int x, int y)
+ITCM_CODE static void pred4x4_horizontal(VXDecCtx *c, int x, int y)
 {
     for (int j = 0; j < 4; j++) {
         int v = dst_get(c, 0, x - 1, y + j);
@@ -190,13 +190,13 @@ static void pred4x4_horizontal(VXDecCtx *c, int x, int y)
             dst_set(c, 0, x + i, y + j, v);
     }
 }
-static void pred4x4_128_dc(VXDecCtx *c, int x, int y)
+ITCM_CODE static void pred4x4_128_dc(VXDecCtx *c, int x, int y)
 {
     for (int j = 0; j < 4; j++)
         for (int i = 0; i < 4; i++)
             dst_set(c, 0, x + i, y + j, 128);
 }
-static void pred4x4_top_dc(VXDecCtx *c, int x, int y)
+ITCM_CODE static void pred4x4_top_dc(VXDecCtx *c, int x, int y)
 {
     int dc = 2;
     for (int i = 0; i < 4; i++)
@@ -206,7 +206,7 @@ static void pred4x4_top_dc(VXDecCtx *c, int x, int y)
         for (int i = 0; i < 4; i++)
             dst_set(c, 0, x + i, y + j, dc);
 }
-static void pred4x4_left_dc(VXDecCtx *c, int x, int y)
+ITCM_CODE static void pred4x4_left_dc(VXDecCtx *c, int x, int y)
 {
     int dc = 2;
     for (int j = 0; j < 4; j++)
@@ -216,7 +216,7 @@ static void pred4x4_left_dc(VXDecCtx *c, int x, int y)
         for (int i = 0; i < 4; i++)
             dst_set(c, 0, x + i, y + j, dc);
 }
-static void pred4x4_dc(VXDecCtx *c, int x, int y)
+ITCM_CODE static void pred4x4_dc(VXDecCtx *c, int x, int y)
 {
     int dc = 4;
     for (int i = 0; i < 4; i++)
@@ -228,7 +228,7 @@ static void pred4x4_dc(VXDecCtx *c, int x, int y)
         for (int i = 0; i < 4; i++)
             dst_set(c, 0, x + i, y + j, dc);
 }
-static void pred4x4_down_left(VXDecCtx *c, int x, int y)
+ITCM_CODE static void pred4x4_down_left(VXDecCtx *c, int x, int y)
 {
     int t[8], p[7];
     for (int i = 0; i < 8; i++)
@@ -244,7 +244,7 @@ static void pred4x4_down_left(VXDecCtx *c, int x, int y)
         for (int i = 0; i < 4; i++)
             dst_set(c, 0, x + i, y + j, p[i + j]);
 }
-static void pred4x4_down_right(VXDecCtx *c, int x, int y)
+ITCM_CODE static void pred4x4_down_right(VXDecCtx *c, int x, int y)
 {
     int l[4], t[4], lt, p[7];
     lt = dst_get(c, 0, x - 1, y - 1);
@@ -263,7 +263,7 @@ static void pred4x4_down_right(VXDecCtx *c, int x, int y)
         for (int i = 0; i < 4; i++)
             dst_set(c, 0, x + i, y + j, p[3 + i - j]);
 }
-static void pred4x4_vertical_right(VXDecCtx *c, int x, int y)
+ITCM_CODE static void pred4x4_vertical_right(VXDecCtx *c, int x, int y)
 {
     int l[3], t[4], lt, p[10];
     lt = dst_get(c, 0, x - 1, y - 1);
@@ -285,7 +285,7 @@ static void pred4x4_vertical_right(VXDecCtx *c, int x, int y)
         for (int i = 0; i < 4; i++)
             dst_set(c, 0, x + i, y + j, p[3 + 2 * i - j]);
 }
-static void pred4x4_horizontal_down(VXDecCtx *c, int x, int y)
+ITCM_CODE static void pred4x4_horizontal_down(VXDecCtx *c, int x, int y)
 {
     int l[4], t[3], lt, p[10];
     lt = dst_get(c, 0, x - 1, y - 1);
@@ -307,7 +307,7 @@ static void pred4x4_horizontal_down(VXDecCtx *c, int x, int y)
         for (int i = 0; i < 4; i++)
             dst_set(c, 0, x + i, y + j, p[3 - i + 2 * j]);
 }
-static void pred4x4_vertical_left(VXDecCtx *c, int x, int y)
+ITCM_CODE static void pred4x4_vertical_left(VXDecCtx *c, int x, int y)
 {
     int t[7], p[10];
     for (int i = 0; i < 7; i++)
@@ -326,7 +326,7 @@ static void pred4x4_vertical_left(VXDecCtx *c, int x, int y)
         for (int i = 0; i < 4; i++)
             dst_set(c, 0, x + i, y + j, p[2 * i + j]);
 }
-static void pred4x4_horizontal_up(VXDecCtx *c, int x, int y)
+ITCM_CODE static void pred4x4_horizontal_up(VXDecCtx *c, int x, int y)
 {
     int l[4], p[7];
     for (int j = 0; j < 4; j++)
@@ -343,9 +343,9 @@ static void pred4x4_horizontal_up(VXDecCtx *c, int x, int y)
             dst_set(c, 0, x + i, y + j, p[FFMIN(i + 2 * j, 6)]);
 }
 
-static int predict_notile_uv(VXDecCtx *c, MBlock b);
+ITCM_CODE static int predict_notile_uv(VXDecCtx *c, MBlock b);
 
-static int predict4(VXDecCtx *c, MBlock block)
+ITCM_CODE static int predict4(VXDecCtx *c, MBlock block)
 {
     int cache[5][5];
     for (int j = 0; j < 5; j++)
@@ -404,7 +404,7 @@ static int predict4(VXDecCtx *c, MBlock block)
     return predict_notile_uv(c, block);
 }
 
-static void predict_dc(VXDecCtx *c, MBlock b, int plane)
+ITCM_CODE static void predict_dc(VXDecCtx *c, MBlock b, int plane)
 {
     int dc = 128;
     if (b.x != 0 && b.y != 0) {
@@ -430,14 +430,14 @@ static void predict_dc(VXDecCtx *c, MBlock b, int plane)
     for (int j = 0; j < b.h >> sh; j++, d += c->dst.linesize[plane])
         memset(d, dc, b.w >> sh);
 }
-static void predict_horizontal(VXDecCtx *c, MBlock b, int plane)
+ITCM_CODE static void predict_horizontal(VXDecCtx *c, MBlock b, int plane)
 {
     int sh = plane ? 1 : 0, ls = c->dst.linesize[plane];
     uint8_t *d = c->dst.data[plane] + (b.y >> sh) * ls + (b.x >> sh);
     for (int j = 0; j < b.h >> sh; j++, d += ls)
         memset(d, dst_get(c, plane, b.x - 1, b.y + (j << sh)), b.w >> sh);
 }
-static void predict_vertical(VXDecCtx *c, MBlock b, int plane)
+ITCM_CODE static void predict_vertical(VXDecCtx *c, MBlock b, int plane)
 {
     int sh = plane ? 1 : 0, ls = c->dst.linesize[plane];
     uint8_t *d = c->dst.data[plane] + (b.y >> sh) * ls + (b.x >> sh);
@@ -445,7 +445,7 @@ static void predict_vertical(VXDecCtx *c, MBlock b, int plane)
         for (int j = 0; j < b.h >> sh; j++)
             d[j * ls + i] = (uint8_t)dst_get(c, plane, b.x + (i << sh), b.y - 1);
 }
-static void predict_plane_intern(VXDecCtx *c, MBlock b, int plane)
+ITCM_CODE static void predict_plane_intern(VXDecCtx *c, MBlock b, int plane)
 {
     int step = plane ? 2 : 1;
     if (b.w == step && b.h == step) return;
@@ -485,14 +485,14 @@ static void predict_plane_intern(VXDecCtx *c, MBlock b, int plane)
         predict_plane_intern(c, dr, plane);
     }
 }
-static void predict_plane(VXDecCtx *c, MBlock b, int plane, int param)
+ITCM_CODE static void predict_plane(VXDecCtx *c, MBlock b, int plane, int param)
 {
     int bl = dst_get(c, plane, b.x - 1, b.y + b.h - 1), tr = dst_get(c, plane, b.x + b.w - 1, b.y - 1);
     int px = (bl + tr + 1) / 2 + param;
     dst_set(c, plane, b.x + b.w - 1, b.y + b.h - 1, px);
     predict_plane_intern(c, b, plane);
 }
-static int predict_mb_plane(VXDecCtx *c, MBlock b)
+ITCM_CODE static int predict_mb_plane(VXDecCtx *c, MBlock b)
 {
     int p;
     p = br_get_se(c->gb);
@@ -506,7 +506,7 @@ static int predict_mb_plane(VXDecCtx *c, MBlock b)
     predict_plane(c, b, 2, p * 2);
     return 0;
 }
-static int predict_notile_uv(VXDecCtx *c, MBlock b)
+ITCM_CODE static int predict_notile_uv(VXDecCtx *c, MBlock b)
 {
     int mode = br_get_ue(c->gb);
     switch (mode) {
@@ -531,7 +531,7 @@ static int predict_notile_uv(VXDecCtx *c, MBlock b)
     }
     return 0;
 }
-static int predict_notile(VXDecCtx *c, MBlock b)
+ITCM_CODE static int predict_notile(VXDecCtx *c, MBlock b)
 {
     int mode = br_get_ue(c->gb);
     switch (mode) {
@@ -768,7 +768,7 @@ ITCM_CODE static int decode_residu_blocks(VXDecCtx *c, MBlock b)
     return 0;
 }
 
-static void clear_total_coeff(VXDecCtx *c, MBlock b)
+ITCM_CODE static void clear_total_coeff(VXDecCtx *c, MBlock b)
 {
     for (int y = 0; y < b.h; y += 8)
         for (int x = 0; x < b.w; x += 8) {
