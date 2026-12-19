@@ -17,6 +17,36 @@
 #include "pbctrl.h"
 #include "sndstream.h"
 
+#ifdef ARM9
+#define VX_ARM __attribute__((target("arm"), noinline))
+#else
+#define VX_ARM
+#endif
+
+/* VX's YCoCg-style YUV420P -> BGR555 straight into the framebuffer through the
+ * shared clamp/pack tables (the same result as the RGB24 path, which clamped to
+ * 8 bits and then dropped the low 3). Chroma is shared between 2x2 pixels. */
+VX_ARM static void yuv_to_bgr555(const uint8_t *Y, const uint8_t *U, const uint8_t *V, int w, int h, uint16_t *dst,
+                                 int stride)
+{
+    for (int y = 0; y < h; y += 2) {
+        const uint8_t *y0 = Y + y * w, *y1 = y0 + w;
+        const uint8_t *u = U + (y >> 1) * (w >> 1), *v = V + (y >> 1) * (w >> 1);
+        uint16_t *d0 = dst + y * stride, *d1 = d0 + stride;
+        for (int x = 0; x < w; x += 2) {
+            int cu = u[x >> 1] - 128, cv = v[x >> 1] - 128;
+            int ro = 2 * cv + 256, go = -(cu >> 1) - cv + 256, bo = 2 * cu + 256;
+            int a = y0[x], b = y0[x + 1], c = y1[x], e = y1[x + 1];
+#define VXPIX(yy) (0x8000 | vid_r5[(yy) + ro] | vid_g5[(yy) + go] | vid_b5[(yy) + bo])
+            d0[x] = VXPIX(a);
+            d0[x + 1] = VXPIX(b);
+            d1[x] = VXPIX(c);
+            d1[x + 1] = VXPIX(e);
+#undef VXPIX
+        }
+    }
+}
+
 static unsigned rl16(FILE *f)
 {
     int a = fgetc(f), b = fgetc(f);
@@ -116,6 +146,10 @@ int vx_play(const char *path)
     int cap = 0;
     vid_ds_clear();
 
+    /* Pictures that fit the screen skip the RGB24 buffer and are written as BGR555 directly. */
+    int direct = width <= VID_DS_W && height <= VID_DS_H;
+    if (direct) vid_ds_build_lut();
+
     PbCtrl ctrl;
     /* With audio, the sound is the clock (see pb_init_audio); deadline pacing would
      * leave it about a lead cushion behind the picture. */
@@ -144,12 +178,25 @@ int vx_play(const char *path)
          * so the streamed audio keeps real time. */
         int skip = pb_begin(&ctrl, (int)i, vpf);
 
-        const uint8_t *rgb = vx_decode(dec, chunk, payload);
-        if (!rgb) {
-            bad = 1;
-            break;
+        if (direct) {
+            const uint8_t *pl[3];
+            if (vx_decode_yuv(dec, chunk, payload, pl) < 0) {
+                bad = 1;
+                break;
+            }
+            if (!skip) {
+                int stride;
+                uint16_t *fb = vid_ds_lock_top((int)width, (int)height, &stride);
+                if (fb) yuv_to_bgr555(pl[0], pl[1], pl[2], (int)width, (int)height, fb, stride);
+            }
+        } else {
+            const uint8_t *rgb = vx_decode(dec, chunk, payload);
+            if (!rgb) {
+                bad = 1;
+                break;
+            }
+            if (!skip) vid_ds_draw_rgb24(rgb, width, height);
         }
-        if (!skip) vid_ds_draw_rgb24(rgb, width, height);
 
         /* AFrames follow the video bits in the same bswapped stream, on the
          * next 16-bit word boundary. Decode + stream them (mono, 128/AFrame). */

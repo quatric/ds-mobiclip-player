@@ -33,14 +33,14 @@ typedef struct {
 
     /* Audio-master clock (pb_init_audio): pace the loop off the streaming ring
      * so video tracks the true audio sample rate instead of a rounded vpf. */
-    int audio_mode; /* 1 = clock off snd_stream, 0 = vpf deadline */
-    int arate;      /* audio sample rate (Hz) */
-    int started;    /* playback has begun (lead reached) */
-    int lead;       /* audio-master: samples the ring is kept ahead (adaptive) */
-    u32 peak;       /* audio-master: slowest recent frame of work, in timer ticks */
-    u32 t_begin;    /* audio-master: when the current frame's work began */
-    long base;      /* snd_stream_pos() at the instant t0 was captured */
-    unsigned t0;    /* cpuGetTiming() when playback started */
+    int audio_mode;   /* 1 = clock off snd_stream, 0 = vpf deadline */
+    int arate;        /* audio sample rate (Hz) */
+    int started;      /* playback has begun (lead reached) */
+    int lead;         /* audio-master: samples the ring is kept ahead (adaptive) */
+    uint32_t peak;    /* audio-master: slowest recent frame of work, in timer ticks */
+    uint32_t t_begin; /* audio-master: when the current frame's work began */
+    long base;        /* snd_stream_pos() at the instant t0 was captured */
+    unsigned t0;      /* cpuGetTiming() when playback started */
 } PbCtrl;
 
 void pb_init(PbCtrl *c, int total_frames);

@@ -374,10 +374,14 @@ __attribute__((target("arm"))) static int add_coefficients(MobiDecoder *s, MoFra
                                                            int plane)
 {
     BitReader *gb = &s->gb;
-    int mat[64] = {0};
+    int mat[64];
     const uint8_t *ztab = size == 8 ? ff_zigzag_direct : zigzag4x4_tab;
     const int *qtab = s->qtab[size == 8];
     uint8_t *dst = frame->data[plane] + by * frame->linesize[plane] + bx;
+    unsigned rows = 1; /* bit r set: row r of the matrix has a coefficient (row 0 gets the +32) */
+    int ac = 0;        /* a coefficient other than the first one is coded */
+
+    memset(mat, 0, size * size * sizeof(int));
 
     for (int pos = 0; br_left(gb) > 0; pos++) {
         int qval, last, run, level;
@@ -404,13 +408,25 @@ __attribute__((target("arm"))) static int add_coefficients(MobiDecoder *s, MoFra
         if (pos >= size * size) return -1;
         qval = qtab[pos];
         mat[ztab[pos]] = qval * (unsigned)level;
+        rows |= 1u << (ztab[pos] / size);
+        ac |= pos;
 
         if (last) break;
     }
 
     mat[0] += 32;
+    if (!ac) {
+        /* Only the DC: both transform passes spread it unchanged over the whole block. */
+        int add = mat[0] >> 6;
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++)
+                dst[x] = av_clip_uint8(dst[x] + add);
+            dst += frame->linesize[plane];
+        }
+        return 0;
+    }
     for (int y = 0; y < size; y++)
-        idct(&mat[y * size], size);
+        if (rows & (1u << y)) idct(&mat[y * size], size); /* an all-zero row stays zero */
 
     for (int y = 0; y < size; y++) {
         for (int x = y + 1; x < size; x++) {

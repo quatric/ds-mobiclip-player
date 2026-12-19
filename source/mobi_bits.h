@@ -36,18 +36,32 @@ static inline int br_left(const BitReader *b)
     return b->size_bits - b->pos;
 }
 
-/* peek up to 24 bits without advancing; reads zero past the end */
-static inline uint32_t br_peek(const BitReader *b, int n)
+/* Up to 24 bits starting at bit p, zero past the end. Inside the buffer this is one
+ * 4-byte window and a shift; the old bit-at-a-time loop is kept for the last few
+ * bytes (it is also what defines the end-of-buffer behaviour). */
+static inline uint32_t br_peek_at(const BitReader *b, int p, int n)
 {
+    if (n == 0) return 0;
+    int byte = p >> 3;
+    if (byte + 4 <= (b->size_bits >> 3)) {
+        const uint8_t *s = b->buf + byte;
+        uint32_t w = ((uint32_t)s[0] << 24) | ((uint32_t)s[1] << 16) | ((uint32_t)s[2] << 8) | s[3];
+        return (w << (p & 7)) >> (32 - n);
+    }
     uint32_t v = 0;
-    int p = b->pos;
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < n; i++, p++) {
         int bit = 0;
         if (p < b->size_bits) bit = (b->buf[p >> 3] >> (7 - (p & 7))) & 1;
         v = (v << 1) | bit;
-        p++;
     }
     return v;
+}
+
+/* peek up to 32 bits without advancing; reads zero past the end */
+static inline uint32_t br_peek(const BitReader *b, int n)
+{
+    if (n <= 24) return br_peek_at(b, b->pos, n);
+    return (br_peek_at(b, b->pos, n - 16) << 16) | br_peek_at(b, b->pos + n - 16, 16);
 }
 
 static inline uint32_t br_get(BitReader *b, int n)

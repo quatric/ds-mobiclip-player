@@ -9,6 +9,9 @@
  * u32 frames, u32 keyframes, keyframe table (u32 frame, u32 offset), then per
  * frame a u32 (low 17 bits video bytes, high bits audio block count), the video
  * packet, and the audio blocks. */
+#ifdef ARM9
+#pragma GCC target("arm")
+#endif
 #include <nds.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,11 +47,15 @@ static inline int clip(int v, int lo, int hi)
 }
 
 /* n bits (n <= 24) at bit position pos; the packet is zero padded past its end. */
+typedef uint16_t __attribute__((may_alias)) fv_u16;
 static inline unsigned peek_bits(const FvBits *br, int pos, int n)
 {
-    const uint8_t *p = br->data + (pos >> 4) * 2;
-    uint64_t v = (uint64_t)(p[0] | p[1] << 8) << 32 | (uint64_t)(p[2] | p[3] << 8) << 16 | (p[4] | p[5] << 8);
-    return (v >> (48 - (pos & 15) - n)) & ((1U << n) - 1);
+    /* 16-bit little-endian words, most significant word first. Three words cover the
+     * 24 bits plus the up to 15 bits of misalignment. */
+    const fv_u16 *p = (const fv_u16 *)(br->data + (pos >> 4) * 2);
+    const int off = pos & 15;
+    uint32_t v = ((uint32_t)p[0] << 16 | p[1]) << off | (uint32_t)p[2] >> (16 - off);
+    return v >> (32 - n);
 }
 
 static int get_bits(FvBits *br, int n, unsigned *value)
@@ -212,11 +219,11 @@ static void reconstruct_intra(uint8_t *dst, const uint8_t *green, int stride, in
                 }
 }
 
-/* The player's average of two 5-bit samples, 8 at a time (see mobipeg). */
-static inline uint64_t half_average(uint64_t a, uint64_t b)
+/* The player's average of two 5-bit samples, 4 at a time (see mobipeg). */
+static inline uint32_t half_average(uint32_t a, uint32_t b)
 {
-    const uint64_t low5 = 0x1F1F1F1F1F1F1F1FULL;
-    const uint64_t ones = 0x0101010101010101ULL;
+    const uint32_t low5 = 0x1F1F1F1FU;
+    const uint32_t ones = 0x01010101U;
     a = (a >> 3) & low5;
     b = (b >> 3) & low5;
     a = 2 * a + (((a + (ones * 0x7F)) >> 7) & ones);
@@ -224,15 +231,11 @@ static inline uint64_t half_average(uint64_t a, uint64_t b)
     return (((a + b) >> 2) & low5) << 3;
 }
 
-static inline uint64_t rd64(const uint8_t *p)
+/* Little-endian 32-bit load that works for any alignment (the ARM9 would rotate). */
+static inline uint32_t ld32(const uint8_t *p)
 {
-    uint64_t v;
-    memcpy(&v, p, 8);
-    return v;
-}
-static inline void wr64(uint8_t *p, uint64_t v)
-{
-    memcpy(p, &v, 8);
+    if (!((uintptr_t)p & 3)) return *(const uint32_t *)p;
+    return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
 static void motion_tile(const uint8_t *src, int width, int height, int hx, int hy, uint8_t dst[64])
@@ -243,13 +246,18 @@ static void motion_tile(const uint8_t *src, int width, int height, int hx, int h
 
     if (x0 >= 0 && y0 >= 0 && x0 + 7 + fx < width && y0 + 7 + fy < height) {
         const uint8_t *p = src + y0 * width + x0;
+        uint32_t *d32 = (uint32_t *)dst;
         if (!fx && !fy) {
-            for (int y = 0; y < 8; y++)
-                memcpy(dst + y * 8, p + y * width, 8);
+            for (int y = 0; y < 8; y++) {
+                d32[2 * y] = ld32(p + y * width);
+                d32[2 * y + 1] = ld32(p + y * width + 4);
+            }
         } else {
             const uint8_t *q = p + fy * width + fx;
-            for (int y = 0; y < 8; y++)
-                wr64(dst + y * 8, half_average(rd64(p + y * width), rd64(q + y * width)));
+            for (int y = 0; y < 8; y++) {
+                d32[2 * y] = half_average(ld32(p + y * width), ld32(q + y * width));
+                d32[2 * y + 1] = half_average(ld32(p + y * width + 4), ld32(q + y * width + 4));
+            }
         }
         return;
     }
@@ -267,29 +275,38 @@ static void motion_tile(const uint8_t *src, int width, int height, int hx, int h
             a[x] = row_a[xa[x]];
             b[x] = row_b[xb[x]];
         }
-        if (!fx && !fy)
-            memcpy(dst + y * 8, a, 8);
-        else
-            wr64(dst + y * 8, half_average(rd64(a), rd64(b)));
+        uint32_t *d32 = (uint32_t *)(dst + y * 8);
+        if (!fx && !fy) {
+            d32[0] = ld32(a);
+            d32[1] = ld32(a + 4);
+        } else {
+            d32[0] = half_average(ld32(a), ld32(b));
+            d32[1] = half_average(ld32(a + 4), ld32(b + 4));
+        }
     }
 }
 
 static void reconstruct_residual(uint8_t *dst, int stride, int mbx, int mby, const uint8_t pred[64],
                                  const int coeff[64])
 {
-    uint8_t p[4], out[4];
-    int group = 0;
-    for (int y3 = 0; y3 < 8; y3 += 4)
-        for (int x3 = 0; x3 < 8; x3 += 4)
-            for (int y2 = 0; y2 < 2; y2++)
-                for (int x2 = 0; x2 < 2; x2++, group++) {
-                    int dct[4];
-                    get_group(pred, 8, x3 + x2, y3 + y2, p);
-                    for (int i = 0; i < 4; i++)
-                        dct[i] = coeff[i * 16 + group] * dequant[i];
-                    idct4(dct, p, out);
-                    put_group(dst, stride, mbx + x3 + x2, mby + y3 + y2, out);
-                }
+    /* The 8x8 block is 16 groups of 4 samples (x, x+2, y, y+2); the groups sit at
+     * x in {0,1,4,5}, y in {0,1,4,5}, numbered quadrant by quadrant. */
+    static const uint8_t gx[16] = {0, 1, 0, 1, 4, 5, 4, 5, 0, 1, 0, 1, 4, 5, 4, 5};
+    static const uint8_t gy[16] = {0, 0, 1, 1, 0, 0, 1, 1, 4, 4, 5, 5, 4, 4, 5, 5};
+    uint8_t *d0 = dst + mby * stride + mbx;
+    for (int group = 0; group < 16; group++) {
+        const int o = gy[group] * 8 + gx[group];
+        const int dct0 = coeff[group] * dequant[0], dct1 = coeff[16 + group] * dequant[1];
+        const int dct2 = coeff[32 + group] * dequant[2], dct3 = coeff[48 + group] * dequant[3];
+        const int r0 = dct0 + 16;
+        const int t0 = r0 + dct1, t2 = r0 - dct1;
+        const int t1 = dct2 + dct3, t3 = dct2 - dct3;
+        uint8_t *d = d0 + gy[group] * stride + gx[group];
+        d[0] = clip((pred[o] >> 3) + ((t0 + t1) >> 5), 0, 31) << 3;
+        d[2] = clip((pred[o + 2] >> 3) + ((t0 - t1) >> 5), 0, 31) << 3;
+        d[2 * stride] = clip((pred[o + 16] >> 3) + ((t2 + t3) >> 5), 0, 31) << 3;
+        d[2 * stride + 2] = clip((pred[o + 18] >> 3) + ((t2 - t3) >> 5), 0, 31) << 3;
+    }
 }
 
 static int median_prediction(const int16_t *vectors, int mb_width, int x, int y)
@@ -378,13 +395,45 @@ static int decode_p_frame(Fv *s, FvBits *br, int dst)
         } else {
             static const uint8_t plane_order[3] = {1, 0, 2};
             for (int component = 0; component < 3; component++) {
-                uint8_t pred[64];
+                uint8_t pred[64] __attribute__((aligned(4)));
                 unsigned coded;
                 const int p = plane_order[component];
 
-                motion_tile(s->plane[ref][p], s->width, s->height, 2 * x + s->mvx[mb], 2 * y + s->mvy[mb], pred);
+                if (get_bits(br, 1, &coded) < 0) return -1;
+                {
+                    const int hx = 2 * x + s->mvx[mb], hy = 2 * y + s->mvy[mb];
+                    const int x0 = hx >> 1, y0 = hy >> 1;
+                    /* Whole-sample vector inside the picture and nothing to add: the block is a
+                     * straight copy of the reference (its samples already have the low 3 bits
+                     * clear), so skip the intermediate prediction buffer. */
+                    if (!coded && !((hx | hy) & 1) && x0 >= 0 && y0 >= 0 && x0 + 7 < s->width && y0 + 7 < s->height) {
+                        const uint8_t *sp = s->plane[ref][p] + y0 * s->width + x0;
+                        uint8_t *d = s->plane[dst][p] + y * s->width + x;
+                        for (int row = 0; row < 8; row++, sp += s->width, d += s->width) {
+                            ((uint32_t *)d)[0] = ld32(sp);
+                            ((uint32_t *)d)[1] = ld32(sp + 4);
+                        }
+                        continue;
+                    }
+                    motion_tile(s->plane[ref][p], s->width, s->height, hx, hy, pred);
+                }
+                if (!coded) {
+                    /* No residual: the transform of zero adds nothing, so the block is the
+                     * prediction with its low 3 bits dropped (samples are 5 bits << 3). */
+                    uint8_t *d = s->plane[dst][p] + y * s->width + x;
+                    for (int row = 0; row < 8; row++, d += s->width) {
+                        uint32_t a0, a1;
+                        memcpy(&a0, pred + row * 8, 4);
+                        memcpy(&a1, pred + row * 8 + 4, 4);
+                        a0 &= 0xF8F8F8F8u;
+                        a1 &= 0xF8F8F8F8u;
+                        memcpy(d, &a0, 4);
+                        memcpy(d + 4, &a1, 4);
+                    }
+                    continue;
+                }
                 memset(coeff, 0, sizeof(coeff));
-                if (get_bits(br, 1, &coded) < 0 || (coded && decode_dct(s, br, coeff) < 0)) return -1;
+                if (decode_dct(s, br, coeff) < 0) return -1;
                 reconstruct_residual(s->plane[dst][p], s->width, x, y, pred, coeff);
             }
         }

@@ -22,6 +22,9 @@ void vx_close(VXDecoder *d);
  * width*height*3 RGB24 buffer valid until the next call, or NULL on error. */
 const uint8_t *vx_decode(VXDecoder *d, const uint8_t *data, int size);
 
+/* As vx_decode(), but returns the three YUV420P planes (Y w*h, U and V w/2*h/2,
+ * tightly packed) without the RGB conversion. 0 on success, -1 on error. */
+int vx_decode_yuv(VXDecoder *d, const uint8_t *data, int size, const uint8_t *planes[3]);
 int vx_width(VXDecoder *d);
 int vx_height(VXDecoder *d);
 

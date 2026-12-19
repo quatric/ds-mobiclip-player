@@ -108,6 +108,7 @@ typedef struct {
     BitReader *gb;
     int width, height;
     const uint16_t *qtab;
+    int qz[16]; /* dequantiser for each coefficient in coding (zigzag) order */
     VXPic dst;
     const VXPic *refs[3];
     uint8_t *coeff_y;
@@ -123,21 +124,21 @@ static int mid_pred3(int a, int b, int c)
     return FFMAX(FFMIN(a, b), FFMIN(FFMAX(a, b), c));
 }
 
+/* Plane 0 is luma, 1/2 are chroma at half size. The old version divided by a
+ * run-time "step" (1 or 2) in every pixel access, which is a library call on the
+ * ARM9; a shift does the same. A negative coordinate (the row/column above or to
+ * the left of the picture) wraps to the last one, as before. */
 static inline int px_get(const uint8_t *data, int linesize, int width, int height, int plane, int x, int y)
 {
-    int step = plane ? 2 : 1;
-    int cw = width / step, ch = height / step;
-    int cx = (x < 0) ? -1 : x / step;
-    int cy = (y < 0) ? -1 : y / step;
-    if (cx < 0) cx += cw;
-    if (cy < 0) cy += ch;
-    (void)ch;
+    int sh = plane ? 1 : 0;
+    int cx = x < 0 ? (width >> sh) - 1 : x >> sh;
+    int cy = y < 0 ? (height >> sh) - 1 : y >> sh;
     return data[cy * linesize + cx];
 }
 static inline void px_set(uint8_t *data, int linesize, int plane, int x, int y, int val)
 {
-    int step = plane ? 2 : 1;
-    data[(y / step) * linesize + (x / step)] = val;
+    int sh = plane ? 1 : 0;
+    data[(y >> sh) * linesize + (x >> sh)] = val;
 }
 static inline int dst_get(VXDecCtx *c, int plane, int x, int y)
 {
@@ -417,28 +418,25 @@ static void predict_dc(VXDecCtx *c, MBlock b, int plane)
             sy += dst_get(c, plane, b.x - 1, b.y + i);
         dc = sy / b.h;
     }
-    int step = plane ? 2 : 1;
-    for (int j = 0; j < b.h; j += step)
-        for (int i = 0; i < b.w; i += step)
-            dst_set(c, plane, b.x + i, b.y + j, dc);
+    int sh = plane ? 1 : 0;
+    uint8_t *d = c->dst.data[plane] + (b.y >> sh) * c->dst.linesize[plane] + (b.x >> sh);
+    for (int j = 0; j < b.h >> sh; j++, d += c->dst.linesize[plane])
+        memset(d, dc, b.w >> sh);
 }
 static void predict_horizontal(VXDecCtx *c, MBlock b, int plane)
 {
-    int step = plane ? 2 : 1;
-    for (int j = 0; j < b.h; j += step) {
-        int px = dst_get(c, plane, b.x - 1, b.y + j);
-        for (int i = 0; i < b.w; i += step)
-            dst_set(c, plane, b.x + i, b.y + j, px);
-    }
+    int sh = plane ? 1 : 0, ls = c->dst.linesize[plane];
+    uint8_t *d = c->dst.data[plane] + (b.y >> sh) * ls + (b.x >> sh);
+    for (int j = 0; j < b.h >> sh; j++, d += ls)
+        memset(d, dst_get(c, plane, b.x - 1, b.y + (j << sh)), b.w >> sh);
 }
 static void predict_vertical(VXDecCtx *c, MBlock b, int plane)
 {
-    int step = plane ? 2 : 1;
-    for (int i = 0; i < b.w; i += step) {
-        int px = dst_get(c, plane, b.x + i, b.y - 1);
-        for (int j = 0; j < b.h; j += step)
-            dst_set(c, plane, b.x + i, b.y + j, px);
-    }
+    int sh = plane ? 1 : 0, ls = c->dst.linesize[plane];
+    uint8_t *d = c->dst.data[plane] + (b.y >> sh) * ls + (b.x >> sh);
+    for (int i = 0; i < b.w >> sh; i++)
+        for (int j = 0; j < b.h >> sh; j++)
+            d[j * ls + i] = (uint8_t)dst_get(c, plane, b.x + (i << sh), b.y - 1);
 }
 static void predict_plane_intern(VXDecCtx *c, MBlock b, int plane)
 {
@@ -562,14 +560,14 @@ static int predict_inter(VXDecCtx *c, MBlock b, MV pred_vec, int has_delta, cons
     }
     if (!mv_in_bounds(c, b, vec)) return -1;
     c->vectors[(b.y / 16 + 1) * c->vectors_stride + (b.x / 16 + 1)] = vec;
+    /* The vector is inside the picture, so this is a plain rectangle copy; chroma
+     * rectangles start at half the luma coordinates. */
     for (int plane = 0; plane < 3; plane++) {
-        int step = plane ? 2 : 1;
-        for (int j = 0; j < b.h; j += step)
-            for (int i = 0; i < b.w; i += step) {
-                int val = px_get(ref->data[plane], ref->linesize[plane], c->width, c->height, plane, b.x + i + vec.x,
-                                 b.y + j + vec.y);
-                dst_set(c, plane, b.x + i, b.y + j, val);
-            }
+        int sh = plane ? 1 : 0, ls = ref->linesize[plane], dls = c->dst.linesize[plane];
+        const uint8_t *src = ref->data[plane] + ((b.y + vec.y) >> sh) * ls + ((b.x + vec.x) >> sh);
+        uint8_t *d = c->dst.data[plane] + (b.y >> sh) * dls + (b.x >> sh);
+        for (int j = 0; j < b.h >> sh; j++, src += ls, d += dls)
+            memcpy(d, src, b.w >> sh);
     }
     return 0;
 }
@@ -593,23 +591,36 @@ static int predict_inter_dc(VXDecCtx *c, MBlock b)
     dcv *= 2;
     int dc[3] = {dcy, dcu, dcv};
     for (int plane = 0; plane < 3; plane++) {
-        int step = plane ? 2 : 1;
-        for (int j = 0; j < b.h; j += step)
-            for (int i = 0; i < b.w; i += step) {
-                int val = px_get(ref->data[plane], ref->linesize[plane], c->width, c->height, plane, b.x + i + vec.x,
-                                 b.y + j + vec.y);
-                dst_set(c, plane, b.x + i, b.y + j, av_clip_uint8(val + dc[plane]));
-            }
+        int sh = plane ? 1 : 0, ls = ref->linesize[plane], dls = c->dst.linesize[plane];
+        const uint8_t *src = ref->data[plane] + ((b.y + vec.y) >> sh) * ls + ((b.x + vec.x) >> sh);
+        uint8_t *d = c->dst.data[plane] + (b.y >> sh) * dls + (b.x >> sh);
+        for (int j = 0; j < b.h >> sh; j++, src += ls, d += dls)
+            for (int i = 0; i < b.w >> sh; i++)
+                d[i] = av_clip_uint8(src[i] + dc[plane]);
     }
     return 0;
 }
 
 static void idct_add(VXDecCtx *c, int x, int y, int plane, const int *dctv)
 {
+    int sh = plane ? 1 : 0, ls = c->dst.linesize[plane];
+    uint8_t *d = c->dst.data[plane] + (y >> sh) * ls + (x >> sh);
     int dct[16];
-    int step = plane ? 2 : 1;
-    for (int i = 0; i < 16; i++)
-        dct[zigzag_scan[i]] = dctv[i] * c->qtab[(zigzag_scan[i] & 1) + ((zigzag_scan[i] >> 2) & 1)];
+    for (int i = 0; i < 16; i++) {
+        int v = dctv[i];
+        dct[zigzag_scan[i]] = v ? v * c->qz[i] : 0;
+    }
+    /* Often only the DC is coded: the transform then adds one constant to the block. */
+    int ac = 0;
+    for (int i = 1; i < 16; i++)
+        ac |= dctv[i];
+    if (!ac) {
+        int add = (dct[0] + (1 << 5)) >> 6;
+        for (int j = 0; j < 4; j++, d += ls)
+            for (int i = 0; i < 4; i++)
+                d[i] = av_clip_uint8(d[i] + add);
+        return;
+    }
     dct[0] += 1 << 5;
     for (int i = 0; i < 4; i++) {
         int z0 = dct[i + 4 * 0] + dct[i + 4 * 2], z1 = dct[i + 4 * 0] - dct[i + 4 * 2];
@@ -622,14 +633,10 @@ static void idct_add(VXDecCtx *c, int x, int y, int plane, const int *dctv)
     for (int i = 0; i < 4; i++) {
         int z0 = dct[0 + 4 * i] + dct[2 + 4 * i], z1 = dct[0 + 4 * i] - dct[2 + 4 * i];
         int z2 = (dct[1 + 4 * i] >> 1) - dct[3 + 4 * i], z3 = dct[1 + 4 * i] + (dct[3 + 4 * i] >> 1);
-        dst_set(c, plane, x + step * i, y + step * 0,
-                av_clip_uint8(dst_get(c, plane, x + step * i, y + step * 0) + ((z0 + z3) >> 6)));
-        dst_set(c, plane, x + step * i, y + step * 1,
-                av_clip_uint8(dst_get(c, plane, x + step * i, y + step * 1) + ((z1 + z2) >> 6)));
-        dst_set(c, plane, x + step * i, y + step * 2,
-                av_clip_uint8(dst_get(c, plane, x + step * i, y + step * 2) + ((z1 - z2) >> 6)));
-        dst_set(c, plane, x + step * i, y + step * 3,
-                av_clip_uint8(dst_get(c, plane, x + step * i, y + step * 3) + ((z0 - z3) >> 6)));
+        d[i] = av_clip_uint8(d[i] + ((z0 + z3) >> 6));
+        d[ls + i] = av_clip_uint8(d[ls + i] + ((z1 + z2) >> 6));
+        d[2 * ls + i] = av_clip_uint8(d[2 * ls + i] + ((z1 - z2) >> 6));
+        d[3 * ls + i] = av_clip_uint8(d[3 * ls + i] + ((z0 - z3) >> 6));
     }
 }
 
@@ -986,13 +993,13 @@ void vx_get_bits(VXDecoder *d, const uint8_t **buf, int *pos, int *size_bits)
     *size_bits = d->last_gb.size_bits;
 }
 
-const uint8_t *vx_decode(VXDecoder *d, const uint8_t *data, int size)
+static int vx_decode_impl(VXDecoder *d, const uint8_t *data, int size, uint8_t *planes[3])
 {
     int w = d->width, h = d->height;
     int padded = ((size + 1) & ~1) + 8;
     if (padded > d->bitstream_cap) {
         uint8_t *nb = realloc(d->bitstream, padded);
-        if (!nb) return NULL;
+        if (!nb) return -1;
         d->bitstream = nb;
         d->bitstream_cap = padded;
     }
@@ -1038,6 +1045,8 @@ const uint8_t *vx_decode(VXDecoder *d, const uint8_t *data, int size)
     c.width = w;
     c.height = h;
     c.qtab = d->qtab;
+    for (int i = 0; i < 16; i++)
+        c.qz[i] = d->qtab[(zigzag_scan[i] & 1) + ((zigzag_scan[i] >> 2) & 1)];
     c.dst = dst;
     for (int i = 0; i < 3; i++)
         c.refs[i] = refs[i].data[0] ? &refs[i] : NULL;
@@ -1059,15 +1068,35 @@ const uint8_t *vx_decode(VXDecoder *d, const uint8_t *data, int size)
             MV above = c.vectors[(by + 0) * c.vectors_stride + (bx + 1)];
             MV aboveright = c.vectors[(by + 0) * c.vectors_stride + (bx + 2)];
             MV pred_vec = {mid_pred3(left.x, above.x, aboveright.x), mid_pred3(left.y, above.y, aboveright.y)};
-            if (br_left(&gb) < 0) return NULL;
-            if (decode_mb(&c, b, pred_vec) < 0) return NULL;
+            if (br_left(&gb) < 0) return -1;
+            if (decode_mb(&c, b, pred_vec) < 0) return -1;
         }
     }
     d->written[d->cur] = 1;
     d->last_gb = gb; /* audio AFrames continue from here (same bswapped buffer) */
 
+    for (int p = 0; p < 3; p++)
+        planes[p] = dst.data[p];
+    d->cur = (d->cur + 1) % 4;
+    return 0;
+}
+
+int vx_decode_yuv(VXDecoder *d, const uint8_t *data, int size, const uint8_t *planes[3])
+{
+    uint8_t *pl[3];
+    if (vx_decode_impl(d, data, size, pl) < 0) return -1;
+    for (int p = 0; p < 3; p++)
+        planes[p] = pl[p];
+    return 0;
+}
+
+const uint8_t *vx_decode(VXDecoder *d, const uint8_t *data, int size)
+{
+    int w = d->width, h = d->height;
+    uint8_t *pl[3];
+    if (vx_decode_impl(d, data, size, pl) < 0) return NULL;
     /* YUV420P -> RGB24 (VX YCoCg-style; see vx_yuv_to_rgb24) */
-    uint8_t *Y = dst.data[0], *U = dst.data[1], *V = dst.data[2];
+    uint8_t *Y = pl[0], *U = pl[1], *V = pl[2];
     for (int y = 0; y < h; y++) {
         const uint8_t *ly = Y + y * w, *lu = U + (y >> 1) * (w / 2), *lv = V + (y >> 1) * (w / 2);
         uint8_t *o = d->rgb + (size_t)y * w * 3;
@@ -1078,6 +1107,5 @@ const uint8_t *vx_decode(VXDecoder *d, const uint8_t *data, int size)
             o[2] = av_clip_uint8(yy + 2 * cu);
         }
     }
-    d->cur = (d->cur + 1) % 4;
     return d->rgb;
 }

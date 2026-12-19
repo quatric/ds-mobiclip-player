@@ -23,6 +23,7 @@
 static u32 s_deadline;
 #ifdef SYNC_DEBUG
 static u32 s_t_init;
+static unsigned long long s_work; /* ticks spent between pb_begin and pb_wait */
 #endif
 
 void pb_init(PbCtrl *c, int total_frames)
@@ -46,6 +47,7 @@ void pb_init(PbCtrl *c, int total_frames)
     s_deadline = cpuGetTiming();
 #ifdef SYNC_DEBUG
     s_t_init = s_deadline;
+    s_work = 0;
 #endif
 }
 
@@ -234,6 +236,7 @@ void pb_sync_wait(PbCtrl *c, long ts, void (*fill)(void *), void *user)
 void pb_wait(PbCtrl *c)
 {
 #ifdef SYNC_DEBUG
+    s_work += cpuGetTiming() - c->t_begin;
     /* Debug build: play SYNC_STOP frames, print one summary line, stop. Emulated
      * time (cpuGetTiming), so it does not depend on how fast the emulator runs.
      * a-v = what the speaker is playing minus what the screen shows (frame time at
@@ -241,7 +244,8 @@ void pb_wait(PbCtrl *c)
      * buffered ahead of the speaker (negative: it ran dry). */
     if (c->cur == SYNC_STOP) {
         int ms = (int)(((unsigned long long)(cpuGetTiming() - s_t_init) * 1000) / BUS_CLOCK);
-        iprintf("%d frames %dms = %dms/f\n", c->cur, ms, ms / c->cur);
+        iprintf("%d frames %dms = %dms/f, work %dms/f\n", c->cur, ms, ms / c->cur,
+                (int)(s_work * 1000 / BUS_CLOCK / c->cur));
         if (c->audio_mode && c->started) {
             long heard = snd_stream_dbg_played();
             iprintf("a-v %+dms ring %dms lead %dms\n",

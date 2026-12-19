@@ -32,7 +32,7 @@ rm -f "$WORK"/sd/t.*
 [ "$FMT" = fv ] && ENC_OPTS="${ENC_OPTS:-} -c:a adpcm_ima_fvds -ar 47605 -ac 2"
 ${MOBIPEG:-mobipeg} -v error -y -i "$SRC" ${ENC_OPTS:-} -f "$FMT" "$WORK/sd/t.$FMT"
 
-rsync -a --delete --exclude .git --exclude build --exclude '*.nds' --exclude '*.elf' "$REPO/" "$WORK/src/"
+rsync -a --delete --exclude .git --exclude build --exclude .flags --exclude '*.nds' --exclude '*.elf' "$REPO/" "$WORK/src/"
 # make does not notice changed CFLAGS_EXTRA either: wipe the objects whenever the flags differ from the last run
 if [ "$(cat "$WORK/src/.flags" 2>/dev/null)" != "${EXTRA_CFLAGS:-}" ]; then rm -rf "$WORK/src/build"; fi
 echo "${EXTRA_CFLAGS:-}" >"$WORK/src/.flags"
