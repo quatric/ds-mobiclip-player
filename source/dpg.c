@@ -66,40 +66,47 @@ static void build_lut(void)
 #define LUMA(v)             ((((v) - 16) * 76284) >> 16)
 #define PIX(yv, bo, go, ro) (0x8000 | g_b5[(yv) + (bo) + 256] | g_g5[(yv) + (go) + 256] | g_r5[(yv) + (ro) + 256])
 
-/* Two rows per pass: the 4:2:0 chroma terms are computed once per 2x2 block. */
-__attribute__((target("arm"), noinline)) static void frame_to_bgr555(const plm_frame_t *f, uint16_t *dst, int dw,
-                                                                     int dh, int stride)
+/* Two rows per pass: the 4:2:0 chroma terms are computed once per 2x2 block. The rows are built
+ * in a small cached buffer and then written to VRAM in bursts: a halfword store straight to VRAM
+ * costs a bus access each (about 95 cycles per pixel for this convert before). */
+static uint16_t g_rows[2][256] __attribute__((aligned(32)));
+
+static inline void put_row(uint16_t *d, const uint16_t *s, int dw)
 {
-    int y = 0;
-    for (; y < dh; y += 2) {
+    int n = 0;
+    if (!((uintptr_t)d & 3)) {
+        n = dw & ~15;
+        if (n) vid_ds_copy_words((uint32_t *)d, (const uint32_t *)s, n >> 1, 0);
+    }
+    for (; n < dw; n++)
+        d[n] = s[n];
+}
+
+ITCM_CODE __attribute__((target("arm"), noinline)) static void frame_to_bgr555(const plm_frame_t *f, uint16_t *dst,
+                                                                               int dw, int dh, int stride)
+{
+    if (dw > 256) dw = 256;
+    for (int y = 0; y < dh; y += 2) {
         const uint8_t *yr0 = f->y.data + (size_t)y * f->y.width;
         const uint8_t *yr1 = yr0 + f->y.width;
         const uint8_t *cbr = f->cb.data + (size_t)(y >> 1) * f->cb.width;
         const uint8_t *crr = f->cr.data + (size_t)(y >> 1) * f->cr.width;
-        uint16_t *d0 = dst + (size_t)y * stride;
-        uint16_t *d1 = d0 + stride;
+        uint16_t *r0 = g_rows[0], *r1 = g_rows[1];
         const int two = y + 1 < dh;
         for (int x = 0; x < dw; x += 2) {
             int cb = cbr[x >> 1] - 128, cr = crr[x >> 1] - 128;
             int rOff = (104597 * cr) >> 16;
             int gOff = -((25675 * cb) >> 16) - ((53279 * cr) >> 16);
             int bOff = (132201 * cb) >> 16;
-            const int pair = x + 1 < dw;
             int a0 = LUMA(yr0[x]);
-            d0[x] = PIX(a0, bOff, gOff, rOff);
-            if (pair) {
-                int a1 = LUMA(yr0[x + 1]);
-                d0[x + 1] = PIX(a1, bOff, gOff, rOff);
-            }
-            if (two) {
-                int b0 = LUMA(yr1[x]);
-                d1[x] = PIX(b0, bOff, gOff, rOff);
-                if (pair) {
-                    int b1 = LUMA(yr1[x + 1]);
-                    d1[x + 1] = PIX(b1, bOff, gOff, rOff);
-                }
-            }
+            int a1 = LUMA(yr0[x + 1]); /* the planes are padded to a multiple of 16, so x + 1 is readable */
+            int b0 = LUMA(yr1[x]);
+            int b1 = LUMA(yr1[x + 1]);
+            *(uint32_t *)(r0 + x) = PIX(a0, bOff, gOff, rOff) | ((uint32_t)PIX(a1, bOff, gOff, rOff) << 16);
+            *(uint32_t *)(r1 + x) = PIX(b0, bOff, gOff, rOff) | ((uint32_t)PIX(b1, bOff, gOff, rOff) << 16);
         }
+        put_row(dst + (size_t)y * stride, r0, dw);
+        if (two) put_row(dst + (size_t)(y + 1) * stride, r1, dw);
     }
 }
 

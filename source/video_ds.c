@@ -91,12 +91,39 @@ void vid_ds_draw_rgb24_bottom(const uint8_t *rgb, int w, int h)
     blit_rgb24(s_sub_fb, rgb, w, h);
 }
 
+/* Copy `n` words (a multiple of 8) with every word ORed with `mask`: eight words per
+ * load/store-multiple burst, because halfword stores to VRAM cost a bus access each. */
+ITCM_CODE __attribute__((target("arm"), noinline)) void vid_ds_copy_words(uint32_t *d, const uint32_t *s, uint32_t n,
+                                                                          uint32_t mask)
+{
+    asm volatile("1:\n\t"
+                 "ldmia %1!, {r3-r10}\n\t"
+                 "orr r3, r3, %3\n\t"
+                 "orr r4, r4, %3\n\t"
+                 "orr r5, r5, %3\n\t"
+                 "orr r6, r6, %3\n\t"
+                 "orr r7, r7, %3\n\t"
+                 "orr r8, r8, %3\n\t"
+                 "orr r9, r9, %3\n\t"
+                 "orr r10, r10, %3\n\t"
+                 "stmia %0!, {r3-r10}\n\t"
+                 "subs %2, %2, #8\n\t"
+                 "bne 1b"
+                 : "+r"(d), "+r"(s), "+r"(n)
+                 : "r"(mask)
+                 : "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "memory", "cc");
+}
+
 void vid_ds_draw_bgr555(const uint16_t *px, int w, int h)
 {
     if (!s_fb || !px) return;
     int cw = w < VID_DS_W ? w : VID_DS_W;
     int ch = h < VID_DS_H ? h : VID_DS_H;
     int ox = (VID_DS_W - cw) / 2, oy = (VID_DS_H - ch) / 2;
+    if (w == VID_DS_W && !((uintptr_t)px & 3)) { /* full-width rows are contiguous in both */
+        vid_ds_copy_words((uint32_t *)(s_fb + oy * 256), (const uint32_t *)px, (uint32_t)ch * 128, 0x80008000);
+        return;
+    }
     for (int y = 0; y < ch; y++) {
         uint16_t *d = s_fb + (y + oy) * 256 + ox;
         const uint16_t *s = px + (size_t)y * w;

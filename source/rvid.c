@@ -55,6 +55,95 @@ static int16_t *load_pcm(FILE *fp, uint32_t off, uint32_t end)
     return buf;
 }
 
+/* Nintendo LZ10 decoder. The BIOS routine (swi 0x11) costs ~25 ms for a 96 KB frame in
+ * melonDS; this one runs from ITCM in ARM mode. Stores to main RAM cost a bus access each,
+ * whatever their width, and 16-bit pictures are ~87% long matches with an even offset
+ * (2 for flat areas), so those copy by halfwords or words, or fill words.
+ * `in_len` bounds the source (the caller leaves 16 bytes of slack after it, enough for one
+ * more flag group). Returns 0 when exactly `out_len` bytes were produced. */
+typedef uint16_t __attribute__((may_alias)) u16a;
+typedef uint32_t __attribute__((may_alias)) u32a;
+
+static int ITCM_CODE __attribute__((target("arm"), noinline)) lz10_decode(const uint8_t *s, uint32_t in_len, uint8_t *d,
+                                                                          uint32_t out_len)
+{
+    if (in_len < 5 || s[0] != 0x10) return -1;
+    uint32_t sz = s[1] | (s[2] << 8) | ((uint32_t)s[3] << 16);
+    if (sz != out_len) return -1;
+    const uint8_t *s_end = s + in_len;
+    uint8_t *start = d, *end = d + sz;
+    s += 4;
+    while (d < end && s < s_end) {
+        unsigned flags = *s++;
+        for (int i = 8; i > 0 && d < end; i--, flags <<= 1) {
+            if (!(flags & 0x80)) {
+                *d++ = *s++;
+                continue;
+            }
+            unsigned b1 = s[0], b2 = s[1];
+            s += 2;
+            unsigned len = (b1 >> 4) + 3, disp = (((b1 & 15) << 8) | b2) + 1;
+            const uint8_t *r = d - disp;
+            if (r < start) return -1;
+            if (len > (uint32_t)(end - d)) len = end - d;
+            if (!(disp & 1)) { /* d and r have the same parity: align to a halfword */
+                if ((uintptr_t)d & 1) {
+                    *d++ = *r++;
+                    len--;
+                }
+                if (disp == 2) { /* run of one pixel */
+                    uint32_t h = *(const u16a *)r;
+                    if (((uintptr_t)d & 2) && len >= 2) {
+                        *(u16a *)d = h;
+                        d += 2;
+                        len -= 2;
+                    }
+                    uint32_t w = h | (h << 16);
+                    while (len >= 4) {
+                        *(u32a *)d = w;
+                        d += 4;
+                        len -= 4;
+                    }
+                    if (len >= 2) {
+                        *(u16a *)d = h;
+                        d += 2;
+                        len -= 2;
+                    }
+                } else if (!(disp & 3) && !((uintptr_t)d & 2)) { /* d and r both word aligned */
+                    while (len >= 4) {
+                        *(u32a *)d = *(const u32a *)r;
+                        d += 4;
+                        r += 4;
+                        len -= 4;
+                    }
+                } else {
+                    while (len >= 2) {
+                        *(u16a *)d = *(const u16a *)r;
+                        d += 2;
+                        r += 2;
+                        len -= 2;
+                    }
+                }
+                if (len >= 2 && disp != 2) { /* the word loop left a halfword */
+                    *(u16a *)d = *(const u16a *)r;
+                    d += 2;
+                    r += 2;
+                    len -= 2;
+                }
+                if (len) { /* at most one odd byte; for disp 2 `r` was not advanced */
+                    *d = d[-(int)disp];
+                    d++;
+                }
+                continue;
+            }
+            do
+                *d++ = *r++;
+            while (--len);
+        }
+    }
+    return d == end ? 0 : -1;
+}
+
 int rvid_play(const char *path)
 {
     FILE *fp = fopen(path, "rb");
@@ -181,17 +270,18 @@ int rvid_play(const char *path)
          * plays once from frame 0 at the hardware rate). */
         int skip = pb_begin(&ctrl, (int)i, vpf);
 
-        fseek(fp, offs[i], SEEK_SET);
-        if (compressed && sizes[i] != (uint32_t)frame_bytes) {
-            uint32_t sz = sizes[i];
-            if (sz == 0 || sz > (uint32_t)frame_bytes + 16) break;
-            if (fread(cbuf, 1, sz, fp) != sz) break;
-            decompress(cbuf, frame, LZ77); /* Nintendo LZ10 */
-        } else {
-            if (fread(frame, 1, frame_bytes, fp) != (size_t)frame_bytes) break;
-        }
-
+        /* Every frame is a whole picture, so a dropped one needs neither the read nor the decode. */
         if (!skip) {
+            fseek(fp, offs[i], SEEK_SET);
+            if (compressed && sizes[i] != (uint32_t)frame_bytes) {
+                uint32_t sz = sizes[i];
+                if (sz == 0 || sz > (uint32_t)frame_bytes + 16) break;
+                if (fread(cbuf, 1, sz, fp) != sz) break;
+                if (lz10_decode(cbuf, sz, (uint8_t *)frame, frame_bytes)) break;
+            } else {
+                if (fread(frame, 1, frame_bytes, fp) != (size_t)frame_bytes) break;
+            }
+
             if (h.bmpMode == 2) { /* RGB565 -> RGB555 */
                 for (int p = 0; p < frame_px; p++) {
                     uint16_t v = frame[p];

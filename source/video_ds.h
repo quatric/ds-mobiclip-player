@@ -47,4 +47,8 @@ void vid_ds_present_top(void);
 extern uint16_t vid_r5[1024], vid_g5[1024], vid_b5[1024];
 void vid_ds_build_lut(void);
 
+/* Copy `n` words (a multiple of 8) from `s` to `d`, each ORed with `mask`, in load/store-multiple
+ * bursts. Both pointers must be word aligned. Much cheaper into VRAM than halfword stores. */
+void vid_ds_copy_words(uint32_t *d, const uint32_t *s, uint32_t n, uint32_t mask);
+
 #endif

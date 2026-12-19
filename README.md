@@ -35,6 +35,8 @@ Playback is paced to the audio. If a frame runs late the player drops video work
 
 FV pictures that are exactly 256x192 (at 30 fps or slower) are motion-compensated on the 3D engine: each 8x8 block is a textured quad cut from the previous picture, display capture writes the result to VRAM, and the CPU only adds the residual. In melonDS this takes a 30 fps clip from 37 to 26 ms of work per frame. Other FV sizes use the CPU decoder. Build with `-DFV_NO_GPU` to force it.
 
+RVID frames are LZ10 compressed. They are decoded by a decoder that copies the long even-offset matches by halfwords and words (the BIOS routine was the main cost) and written to VRAM in bursts, and a dropped frame skips the read and the decode. In melonDS a 30 fps, 256x192 clip goes from 38 to 28 ms of work per frame, so it plays at full speed. DPG (MPEG-1) is still slower than real time: the colour convert runs from ITCM and writes VRAM in bursts (37 to 29 ms per picture), but decoding the picture takes another 35 ms or more, so the player skips ahead to keep the picture with the sound.
+
 The numbers come from melonDS. It has not been tested on real hardware yet.
 
 ## Building
