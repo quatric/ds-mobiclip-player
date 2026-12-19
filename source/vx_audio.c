@@ -3,6 +3,11 @@
  * BitReader (mobi_bits.h) is MSB-first, so br_get(gb,n) == ffmpeg get_bits. */
 #include <stdlib.h>
 #include <string.h>
+#ifdef ARM9
+#include <nds.h>
+#else
+#define ITCM_CODE
+#endif
 #include "vx_audio.h"
 
 #define AFRAME_SAMPLES VXA_AFRAME_SAMPLES
@@ -104,7 +109,7 @@ static void unpack_pulse_values(int mode, const uint16_t *pulse_data, int *out, 
 /* Decode one 128-sample AFrame into out[] (contiguous mono). 0 ok, -1 error.
  * Built in ARM mode (not THUMB): the LPC-synth inner loop's 32x32->64 products
  * emit a single SMULL in ARM, but call the slow __aeabi_lmul in THUMB. */
-__attribute__((target("arm"))) static int decode_aframe(VxAudio *s, BitReader *gb, int16_t *out)
+ITCM_CODE __attribute__((target("arm"))) static int decode_aframe(VxAudio *s, BitReader *gb, int16_t *out)
 {
     int word1, word2;
     int prev_frame_offset, scale_modifier_index, pulse_start_position, pulse_packing_mode;
@@ -209,15 +214,29 @@ __attribute__((target("arm"))) static int decode_aframe(VxAudio *s, BitReader *g
                 quarters[q][j] = influence[j];
     }
 
-    for (int i = 0; i < AFRAME_SAMPLES; i++) {
-        const int *inf = quarters[i * 4 / AFRAME_SAMPLES];
-        int64_t sample = (int64_t)pulses[i] * 0x4000;
-        for (int j = 0; j < 8; j++) {
-            int si = i - 1 - j;
-            int prev_sample = (si < 0) ? s->samples_prev[8 + si] : samples[si];
-            sample += (int64_t)prev_sample * inf[j];
+    {
+        /* history line: the last 8 samples of the previous AFrame, then this AFrame's samples, so
+         * the 8 taps need no edge test */
+        int hist[8 + AFRAME_SAMPLES];
+        memcpy(hist, s->samples_prev, sizeof(s->samples_prev));
+        for (int q = 0; q < 4; q++) {
+            const int i0 = quarters[q][0], i1 = quarters[q][1], i2 = quarters[q][2], i3 = quarters[q][3];
+            const int i4 = quarters[q][4], i5 = quarters[q][5], i6 = quarters[q][6], i7 = quarters[q][7];
+            for (int i = q * (AFRAME_SAMPLES / 4); i < (q + 1) * (AFRAME_SAMPLES / 4); i++) {
+                const int *h = hist + 8 + i;
+                int64_t sample = (int64_t)pulses[i] * 0x4000;
+                sample += (int64_t)h[-1] * i0;
+                sample += (int64_t)h[-2] * i1;
+                sample += (int64_t)h[-3] * i2;
+                sample += (int64_t)h[-4] * i3;
+                sample += (int64_t)h[-5] * i4;
+                sample += (int64_t)h[-6] * i5;
+                sample += (int64_t)h[-7] * i6;
+                sample += (int64_t)h[-8] * i7;
+                hist[8 + i] = (int)(sample >> 14);
+            }
         }
-        samples[i] = (int)(sample >> 14);
+        memcpy(samples, hist + 8, sizeof(samples));
     }
 
     for (int i = 0; i < AFRAME_SAMPLES; i++)
