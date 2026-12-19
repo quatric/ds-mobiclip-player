@@ -365,6 +365,34 @@ __attribute__((target("arm"))) static void idct(int *arr, int size)
     arr[7] = tmp[0] - x0;
 }
 
+/* The 8-point transform of idct() on in[0], in[stride], ... into out[0..7], all in registers. */
+static inline __attribute__((always_inline)) void idct8_regs(const int *in, int stride, int *out)
+{
+    const int i0 = in[0], i1 = in[stride], i2 = in[2 * stride], i3 = in[3 * stride];
+    const int i4 = in[4 * stride], i5 = in[5 * stride], i6 = in[6 * stride], i7 = in[7 * stride];
+    const unsigned qa = (unsigned)i0 + i4;
+    const unsigned qb = (unsigned)i0 - i4;
+    const unsigned qc = (unsigned)i2 + (i6 >> 1);
+    const unsigned qd = (unsigned)(i2 >> 1) - (unsigned)i6;
+    const int t0 = qa + qc, t1 = qb + qd, t2 = qb - qd, t3 = qa - qc;
+    const int e = (unsigned)i7 + i1 - i3 - (i3 >> 1);
+    const int f = (unsigned)i7 - i1 + i5 + (i5 >> 1);
+    const int g = (unsigned)i5 - i3 - i7 - (i7 >> 1);
+    const int h = (unsigned)i5 + i3 + i1 + (i1 >> 1);
+    const unsigned x3 = (unsigned)g + (h >> 2);
+    const unsigned x2 = (unsigned)e + (f >> 2);
+    const unsigned x1 = (e >> 2) - (unsigned)f;
+    const unsigned x0 = (unsigned)h - (g >> 2);
+    out[0] = t0 + x0;
+    out[1] = t1 + x1;
+    out[2] = t2 + x2;
+    out[3] = t3 + x3;
+    out[4] = t3 - x3;
+    out[5] = t2 - x2;
+    out[6] = t1 - x1;
+    out[7] = t0 - x0;
+}
+
 static void read_run_encoding(MobiDecoder *s, int *last, int *run, int *level)
 {
     int n = minivlc_get(&s->gb, &rl_vlc[s->dct_tab_idx]);
@@ -428,8 +456,23 @@ __attribute__((target("arm"))) static int add_coefficients(MobiDecoder *s, MoFra
         }
         return 0;
     }
+    if (size == 8) {
+        int out[8];
+        for (int y = 0; y < 8; y++)
+            if (rows & (1u << y)) { /* an all-zero row stays zero */
+                idct8_regs(&mat[y * 8], 1, out);
+                memcpy(&mat[y * 8], out, sizeof(out));
+            }
+        for (int y = 0; y < 8; y++) {
+            idct8_regs(&mat[y], 8, out); /* column y of the first pass is row y of the result */
+            for (int x = 0; x < 8; x++)
+                dst[x] = av_clip_uint8(dst[x] + (out[x] >> 6));
+            dst += frame->linesize[plane];
+        }
+        return 0;
+    }
     for (int y = 0; y < size; y++)
-        if (rows & (1u << y)) idct(&mat[y * size], size); /* an all-zero row stays zero */
+        if (rows & (1u << y)) idct(&mat[y * size], size);
 
     for (int y = 0; y < size; y++) {
         for (int x = y + 1; x < size; x++) {
@@ -468,12 +511,12 @@ static int add_pframe_coefficients(MobiDecoder *s, MoFrame *frame, int bx, int b
     return -1;
 }
 
-static int adjust(int x, int size)
+static inline __attribute__((always_inline)) int adjust(int x, int size)
 {
     return size == 16 ? (x + 1) >> 1 : x;
 }
 
-static uint8_t pget(BlockXY b)
+static inline __attribute__((always_inline)) uint8_t pget(BlockXY b)
 {
     BlockXY ret = b;
     int x, y;
@@ -493,34 +536,34 @@ static uint8_t pget(BlockXY b)
     return ret.block[y * ret.linesize + x];
 }
 
-static uint8_t half(int a, int b)
+static inline __attribute__((always_inline)) uint8_t half(int a, int b)
 {
     return ((a + b) + 1) / 2;
 }
-static uint8_t half3(int a, int b, int c)
+static inline __attribute__((always_inline)) uint8_t half3(int a, int b, int c)
 {
     return ((a + b + b + c) * 2 / 4 + 1) / 2;
 }
 
-static uint8_t pick_above(BlockXY bxy)
+static inline __attribute__((always_inline)) uint8_t pick_above(BlockXY bxy)
 {
     bxy.y -= 1;
     return pget(bxy);
 }
-static uint8_t pick_left(BlockXY bxy)
+static inline __attribute__((always_inline)) uint8_t pick_left(BlockXY bxy)
 {
     bxy.x -= 1;
     return pget(bxy);
 }
 
-static uint8_t half_horz(BlockXY bxy)
+static inline __attribute__((always_inline)) uint8_t half_horz(BlockXY bxy)
 {
     BlockXY a = bxy, b = bxy, c = bxy;
     a.x -= 1;
     c.x += 1;
     return half3(pget(a), pget(b), pget(c));
 }
-static uint8_t half_vert(BlockXY bxy)
+static inline __attribute__((always_inline)) uint8_t half_vert(BlockXY bxy)
 {
     BlockXY a = bxy, b = bxy, c = bxy;
     a.y -= 1;
@@ -528,7 +571,7 @@ static uint8_t half_vert(BlockXY bxy)
     return half3(pget(a), pget(b), pget(c));
 }
 
-static uint8_t pick_4(BlockXY bxy)
+static inline __attribute__((always_inline)) uint8_t pick_4(BlockXY bxy)
 {
     int val;
     if ((bxy.x % 2) == 0) {
@@ -552,7 +595,7 @@ static uint8_t pick_4(BlockXY bxy)
     return val;
 }
 
-static uint8_t pick_5(BlockXY bxy)
+static inline __attribute__((always_inline)) uint8_t pick_5(BlockXY bxy)
 {
     int val;
     if (bxy.x == 0) {
@@ -580,7 +623,7 @@ static uint8_t pick_5(BlockXY bxy)
     return val;
 }
 
-static uint8_t pick_6(BlockXY bxy)
+static inline __attribute__((always_inline)) uint8_t pick_6(BlockXY bxy)
 {
     int val;
     if (bxy.y == 0) {
@@ -608,7 +651,7 @@ static uint8_t pick_6(BlockXY bxy)
     return val;
 }
 
-static uint8_t pick_7(BlockXY bxy)
+static inline __attribute__((always_inline)) uint8_t pick_7(BlockXY bxy)
 {
     int clr, acc1, acc2;
     BlockXY a = bxy;
@@ -638,7 +681,7 @@ static uint8_t pick_7(BlockXY bxy)
     return half3(acc1, clr, acc2);
 }
 
-static uint8_t pick_8(BlockXY bxy)
+static inline __attribute__((always_inline)) uint8_t pick_8(BlockXY bxy)
 {
     BlockXY ba = bxy, bb = bxy;
     int val;
@@ -683,8 +726,8 @@ static void block_fill_simple(uint8_t *block, int size, int linesize, int fill)
     }
 }
 
-static void block_fill(uint8_t *block, int size, int linesize, int w, int h, int ax, int ay,
-                       uint8_t (*pick)(BlockXY bxy))
+static inline __attribute__((always_inline)) void block_fill(uint8_t *block, int size, int linesize, int w, int h,
+                                                             int ax, int ay, uint8_t (*pick)(BlockXY bxy))
 {
     BlockXY bxy;
     bxy.size = size;
@@ -723,11 +766,17 @@ static int predict_intra(MobiDecoder *s, MoFrame *frame, int ax, int ay, int pmo
     uint8_t *p0 = frame->data[plane];
 
     switch (pmode) {
-    case 0:
-        block_fill(p0, size, ls, w, h, ax, ay, pick_above);
+    case 0: /* each row repeats the one above it (at the picture's top edge, row 0 repeats itself) */
+        for (int y = 0; y < size; y++) {
+            const int sy = ay + y - 1 < 0 ? 0 : ay + y - 1;
+            if (sy != ay + y) memcpy(p0 + (ay + y) * ls + ax, p0 + sy * ls + ax, size);
+        }
         break;
-    case 1:
-        block_fill(p0, size, ls, w, h, ax, ay, pick_left);
+    case 1: /* each row repeats the sample just left of the block (clamped at the left edge) */
+        for (int y = 0; y < size; y++) {
+            uint8_t *row = p0 + (ay + y) * ls;
+            memset(row + ax, row[ax ? ax - 1 : 0], size);
+        }
         break;
     case 2: {
         int arr1[16], arr2[16];

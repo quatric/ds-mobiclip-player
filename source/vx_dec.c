@@ -3,6 +3,12 @@
  * (BitReader + exp-Golomb) and a small flat-table CAVLC VLC reader. */
 #include <stdlib.h>
 #include <string.h>
+#ifdef ARM9
+#include <nds.h>
+#else
+#define ITCM_CODE
+#endif
+#include <stdint.h>
 #include <limits.h>
 
 #include "vx_dec.h"
@@ -46,7 +52,7 @@ static void vxvlc_build(VxVlc *v, const int8_t *len, const int8_t *bits, int n)
 }
 
 /* returns symbol, or -1 on invalid code */
-static int vxvlc_get(BitReader *b, const VxVlc *v)
+ITCM_CODE static int vxvlc_get(BitReader *b, const VxVlc *v)
 {
     unsigned idx = br_peek(b, v->maxlen);
     VxEnt e = v->tab[idx];
@@ -550,7 +556,7 @@ static int mv_in_bounds(VXDecCtx *c, MBlock b, MV v)
 {
     return !(b.x + v.x < 0 || b.x + v.x + b.w > c->width || b.y + v.y < 0 || b.y + v.y + b.h > c->height);
 }
-static int predict_inter(VXDecCtx *c, MBlock b, MV pred_vec, int has_delta, const VXPic *ref)
+ITCM_CODE static int predict_inter(VXDecCtx *c, MBlock b, MV pred_vec, int has_delta, const VXPic *ref)
 {
     MV vec = pred_vec;
     if (!ref || !ref->data[0]) return -1;
@@ -566,12 +572,19 @@ static int predict_inter(VXDecCtx *c, MBlock b, MV pred_vec, int has_delta, cons
         int sh = plane ? 1 : 0, ls = ref->linesize[plane], dls = c->dst.linesize[plane];
         const uint8_t *src = ref->data[plane] + ((b.y + vec.y) >> sh) * ls + ((b.x + vec.x) >> sh);
         uint8_t *d = c->dst.data[plane] + (b.y >> sh) * dls + (b.x >> sh);
-        for (int j = 0; j < b.h >> sh; j++, src += ls, d += dls)
-            memcpy(d, src, b.w >> sh);
+        const int bw = b.w >> sh;
+        if (!(((uintptr_t)src | (uintptr_t)d | (uintptr_t)ls | (uintptr_t)dls | (uintptr_t)bw) & 3)) {
+            for (int j = 0; j < b.h >> sh; j++, src += ls, d += dls)
+                for (int k = 0; k < (bw >> 2); k++)
+                    ((uint32_t *)d)[k] = ((const uint32_t *)src)[k];
+        } else {
+            for (int j = 0; j < b.h >> sh; j++, src += ls, d += dls)
+                memcpy(d, src, bw);
+        }
     }
     return 0;
 }
-static int predict_inter_dc(VXDecCtx *c, MBlock b)
+ITCM_CODE static int predict_inter_dc(VXDecCtx *c, MBlock b)
 {
     MV vec;
     int dcy, dcu, dcv;
@@ -601,7 +614,7 @@ static int predict_inter_dc(VXDecCtx *c, MBlock b)
     return 0;
 }
 
-static void idct_add(VXDecCtx *c, int x, int y, int plane, const int *dctv)
+ITCM_CODE static void idct_add(VXDecCtx *c, int x, int y, int plane, const int *dctv)
 {
     int sh = plane ? 1 : 0, ls = c->dst.linesize[plane];
     uint8_t *d = c->dst.data[plane] + (y >> sh) * ls + (x >> sh);
@@ -640,7 +653,7 @@ static void idct_add(VXDecCtx *c, int x, int y, int plane, const int *dctv)
     }
 }
 
-static int decode_residu_cavlc(VXDecCtx *c, int x, int y, int nc, int plane)
+ITCM_CODE static int decode_residu_cavlc(VXDecCtx *c, int x, int y, int nc, int plane)
 {
     BitReader *gb = c->gb;
     int coeff_token, total_coeff, trailing_ones, zeros_left;
@@ -702,7 +715,7 @@ static int decode_residu_cavlc(VXDecCtx *c, int x, int y, int nc, int plane)
     return total_coeff;
 }
 
-static int decode_residu_blocks(VXDecCtx *c, MBlock b)
+ITCM_CODE static int decode_residu_blocks(VXDecCtx *c, MBlock b)
 {
     for (int y = 0; y < b.h; y += 8) {
         for (int x = 0; x < b.w; x += 8) {
@@ -782,7 +795,7 @@ static MBlock half_down(MBlock b)
     return (MBlock){b.x, b.y + b.h / 2, b.w, b.h / 2};
 }
 
-static int decode_mb(VXDecCtx *c, MBlock b, MV pred_vec)
+ITCM_CODE static int decode_mb(VXDecCtx *c, MBlock b, MV pred_vec)
 {
     int mode = br_get_ue(c->gb), ret;
     switch (mode) {
@@ -1003,9 +1016,18 @@ static int vx_decode_impl(VXDecoder *d, const uint8_t *data, int size, uint8_t *
         d->bitstream = nb;
         d->bitstream_cap = padded;
     }
-    for (int i = 0; i + 1 < size; i += 2) {
-        d->bitstream[i] = data[i + 1];
-        d->bitstream[i + 1] = data[i];
+    {
+        /* swap each pair of bytes, four at a time when the source is word aligned */
+        int i = 0;
+        if (!((uintptr_t)data & 3) && !((uintptr_t)d->bitstream & 3))
+            for (; i + 3 < size; i += 4) {
+                const uint32_t v = *(const uint32_t *)(data + i);
+                *(uint32_t *)(d->bitstream + i) = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu);
+            }
+        for (; i + 1 < size; i += 2) {
+            d->bitstream[i] = data[i + 1];
+            d->bitstream[i + 1] = data[i];
+        }
     }
     if (size & 1) {
         d->bitstream[size - 1] = 0;
@@ -1019,9 +1041,7 @@ static int vx_decode_impl(VXDecoder *d, const uint8_t *data, int size, uint8_t *
         dst.data[p] = d->plane[d->cur][p];
         dst.linesize[p] = p ? w / 2 : w;
     }
-    memset(dst.data[0], 0, w * h);
-    memset(dst.data[1], 0, (w / 2) * (h / 2));
-    memset(dst.data[2], 0, (w / 2) * (h / 2));
+    /* Every mode of a valid stream writes each block it codes in full, so the planes are not cleared. */
 
     VXPic refs[3];
     for (int i = 0; i < 3; i++) {

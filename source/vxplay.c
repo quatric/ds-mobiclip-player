@@ -29,6 +29,30 @@
 VX_ARM static void yuv_to_bgr555(const uint8_t *Y, const uint8_t *U, const uint8_t *V, int w, int h, uint16_t *dst,
                                  int stride)
 {
+    if (!(((uintptr_t)Y | (uintptr_t)dst | (unsigned)w | (unsigned)stride) & 3)) {
+        /* word-aligned: four pixels (two chroma pairs) per step, Y read as words, pixels written in pairs */
+        for (int y = 0; y < h; y += 2) {
+            const uint32_t *y0 = (const uint32_t *)(Y + y * w), *y1 = (const uint32_t *)(Y + (y + 1) * w);
+            const uint8_t *u = U + (y >> 1) * (w >> 1), *v = V + (y >> 1) * (w >> 1);
+            uint32_t *d0 = (uint32_t *)(dst + y * stride), *d1 = (uint32_t *)(dst + (y + 1) * stride);
+            for (int x = 0; x < w; x += 4) {
+                const uint32_t ya = *y0++, yb = *y1++;
+                for (int k = 0; k < 2; k++) {
+                    const int cu = u[(x >> 1) + k] - 128, cv = v[(x >> 1) + k] - 128;
+                    const uint16_t *rp = vid_r5 + (2 * cv + 256), *gp = vid_g5 + (-(cu >> 1) - cv + 256),
+                                   *bp = vid_b5 + (2 * cu + 256);
+                    const unsigned sh = 16 * k;
+                    const unsigned a = (ya >> sh) & 0xFF, b = (ya >> (sh + 8)) & 0xFF;
+                    const unsigned c = (yb >> sh) & 0xFF, e = (yb >> (sh + 8)) & 0xFF;
+                    d0[k] = (0x8000 | rp[a] | gp[a] | bp[a]) | ((0x8000 | rp[b] | gp[b] | bp[b]) << 16);
+                    d1[k] = (0x8000 | rp[c] | gp[c] | bp[c]) | ((0x8000 | rp[e] | gp[e] | bp[e]) << 16);
+                }
+                d0 += 2;
+                d1 += 2;
+            }
+        }
+        return;
+    }
     for (int y = 0; y < h; y += 2) {
         const uint8_t *y0 = Y + y * w, *y1 = y0 + w;
         const uint8_t *u = U + (y >> 1) * (w >> 1), *v = V + (y >> 1) * (w >> 1);

@@ -35,6 +35,9 @@ void pb_init(PbCtrl *c, int total_frames)
     c->seek_delta = 0;
     c->skipped = 0;
     c->half_res = 0;
+    c->half_mode = 0;
+    c->work_avg = 0;
+    c->budget = 0;
     c->audio_mode = 0;
     c->arate = 0;
     c->started = 0;
@@ -104,6 +107,7 @@ int pb_begin(PbCtrl *c, int cur, int vpf)
     c->cur = cur;
     c->seek_delta = 0;
     c->t_begin = cpuGetTiming();
+    c->budget = (uint32_t)((uint64_t)vpf * BUS_CLOCK / 60);
 
     if (c->audio_mode) {
         /* A flush (seek) resets the ring to 0 -> re-enter the fill phase. */
@@ -201,7 +205,10 @@ long pb_sync_played(PbCtrl *c)
 static void handle(PbCtrl *c, int k)
 {
     if (k & KEY_A) c->paused = !c->paused;
-    if (k & KEY_Y) c->half_res = !c->half_res;
+    if (k & KEY_Y) {
+        c->half_mode = (c->half_mode + 1) % 3; /* auto -> always half -> always full */
+        if (c->half_mode) c->half_res = c->half_mode == 1;
+    }
     if (k & KEY_X) lcdSwap();
     if (k & (KEY_B | KEY_START)) c->stop = 1;
     if (k & KEY_LEFT) c->seek_delta = -1;
@@ -256,6 +263,18 @@ void pb_wait(PbCtrl *c)
     }
 #endif
     if (c->audio_mode && c->started) pb_adapt_lead(c);
+    {
+        /* Auto half-resolution: when the frames of work average over the budget the line-doubled
+         * convert (half the pixels) takes over, and it hands back once there is plenty of room. */
+        const uint32_t w = cpuGetTiming() - c->t_begin;
+        c->work_avg = c->work_avg - (c->work_avg >> 3) + (w >> 3);
+        if (c->half_mode == 0 && c->budget) {
+            if (!c->half_res && c->work_avg > c->budget)
+                c->half_res = 1;
+            else if (c->half_res && c->work_avg < c->budget - (c->budget >> 2))
+                c->half_res = 0;
+        }
+    }
     for (;;) {
         scanKeys();
         handle(c, keysDown());
