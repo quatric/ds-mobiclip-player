@@ -26,16 +26,16 @@
 /* VX's YCoCg-style YUV420P -> BGR555 straight into the framebuffer through the
  * shared clamp/pack tables (the same result as the RGB24 path, which clamped to
  * 8 bits and then dropped the low 3). Chroma is shared between 2x2 pixels. */
-VX_ARM static void yuv_to_bgr555(const uint8_t *Y, const uint8_t *U, const uint8_t *V, int w, int h, uint16_t *dst,
-                                 int stride)
+VX_ARM static void yuv_rect(const uint8_t *Y, const uint8_t *U, const uint8_t *V, int pw, int rw, int rh, uint16_t *dst,
+                            int stride)
 {
-    if (!(((uintptr_t)Y | (uintptr_t)dst | (unsigned)w | (unsigned)stride) & 3)) {
+    if (!(((uintptr_t)Y | (uintptr_t)dst | (unsigned)pw | (unsigned)rw | (unsigned)stride) & 3)) {
         /* word-aligned: four pixels (two chroma pairs) per step, Y read as words, pixels written in pairs */
-        for (int y = 0; y < h; y += 2) {
-            const uint32_t *y0 = (const uint32_t *)(Y + y * w), *y1 = (const uint32_t *)(Y + (y + 1) * w);
-            const uint8_t *u = U + (y >> 1) * (w >> 1), *v = V + (y >> 1) * (w >> 1);
+        for (int y = 0; y < rh; y += 2) {
+            const uint32_t *y0 = (const uint32_t *)(Y + y * pw), *y1 = (const uint32_t *)(Y + (y + 1) * pw);
+            const uint8_t *u = U + (y >> 1) * (pw >> 1), *v = V + (y >> 1) * (pw >> 1);
             uint32_t *d0 = (uint32_t *)(dst + y * stride), *d1 = (uint32_t *)(dst + (y + 1) * stride);
-            for (int x = 0; x < w; x += 4) {
+            for (int x = 0; x < rw; x += 4) {
                 const uint32_t ya = *y0++, yb = *y1++;
                 for (int k = 0; k < 2; k++) {
                     const int cu = u[(x >> 1) + k] - 128, cv = v[(x >> 1) + k] - 128;
@@ -53,11 +53,11 @@ VX_ARM static void yuv_to_bgr555(const uint8_t *Y, const uint8_t *U, const uint8
         }
         return;
     }
-    for (int y = 0; y < h; y += 2) {
-        const uint8_t *y0 = Y + y * w, *y1 = y0 + w;
-        const uint8_t *u = U + (y >> 1) * (w >> 1), *v = V + (y >> 1) * (w >> 1);
+    for (int y = 0; y < rh; y += 2) {
+        const uint8_t *y0 = Y + y * pw, *y1 = y0 + pw;
+        const uint8_t *u = U + (y >> 1) * (pw >> 1), *v = V + (y >> 1) * (pw >> 1);
         uint16_t *d0 = dst + y * stride, *d1 = d0 + stride;
-        for (int x = 0; x < w; x += 2) {
+        for (int x = 0; x < rw; x += 2) {
             int cu = u[x >> 1] - 128, cv = v[x >> 1] - 128;
             int ro = 2 * cv + 256, go = -(cu >> 1) - cv + 256, bo = 2 * cu + 256;
             int a = y0[x], b = y0[x + 1], c = y1[x], e = y1[x + 1];
@@ -67,6 +67,28 @@ VX_ARM static void yuv_to_bgr555(const uint8_t *Y, const uint8_t *U, const uint8
             d1[x] = VXPIX(c);
             d1[x + 1] = VXPIX(e);
 #undef VXPIX
+        }
+    }
+}
+
+/* Convert only the macroblocks marked in dirty[] (runs per macroblock row), clearing the marks. */
+static void yuv_dirty_to_bgr555(const uint8_t *const pl[3], int w, int h, uint16_t *dst, int stride, uint8_t *dirty,
+                                int mbw)
+{
+    for (int my = 0; my < h / 16; my++) {
+        uint8_t *row = dirty + my * mbw;
+        for (int mx = 0; mx < mbw;) {
+            if (!row[mx]) {
+                mx++;
+                continue;
+            }
+            int e = mx;
+            while (e < mbw && row[e])
+                row[e++] = 0;
+            const int x0 = mx * 16;
+            yuv_rect(pl[0] + my * 16 * w + x0, pl[1] + my * 8 * (w >> 1) + (x0 >> 1),
+                     pl[2] + my * 8 * (w >> 1) + (x0 >> 1), w, (e - mx) * 16, 16, dst + my * 16 * stride + x0, stride);
+            mx = e;
         }
     }
 }
@@ -183,7 +205,7 @@ int vx_play(const char *path)
         pb_init(&ctrl, nframes);
     int16_t apend[2][128];
     int ach = 0; /* channel of the next AFrame (carried across video frames) */
-    int stop = 0, bad = 0;
+    int stop = 0, bad = 0, shown_prev = 0;
     for (unsigned i = 0; i < nframes && !stop; i++) {
         int fsz = rl16(fp);     /* frame_data_size (incl. aframes u16) */
         int aframes = rl16(fp); /* aframes in this frame's payload */
@@ -211,8 +233,15 @@ int vx_play(const char *path)
             if (!skip) {
                 int stride;
                 uint16_t *fb = vid_ds_lock_top((int)width, (int)height, &stride);
-                if (fb) yuv_to_bgr555(pl[0], pl[1], pl[2], (int)width, (int)height, fb, stride);
+                if (fb) {
+                    int mbw;
+                    uint8_t *dirty = vx_dirty(dec, &mbw);
+                    /* the marks compare with the previous decoded picture: valid only if that one is on screen */
+                    if (!shown_prev) memset(dirty, 1, (size_t)mbw * (height / 16));
+                    yuv_dirty_to_bgr555(pl, (int)width, (int)height, fb, stride, dirty, mbw);
+                }
             }
+            shown_prev = !skip;
         } else {
             const uint8_t *rgb = vx_decode(dec, chunk, payload);
             if (!rgb) {

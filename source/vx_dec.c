@@ -123,6 +123,7 @@ typedef struct {
     int coeff_uv_stride;
     MV *vectors;
     int vectors_stride;
+    int mbd; /* the macroblock being decoded is not a plain copy of the previous picture */
 } VXDecCtx;
 
 static int mid_pred3(int a, int b, int c)
@@ -565,6 +566,7 @@ ITCM_CODE static int predict_inter(VXDecCtx *c, MBlock b, MV pred_vec, int has_d
         vec.y += br_get_se(c->gb);
     }
     if (!mv_in_bounds(c, b, vec)) return -1;
+    if ((vec.x | vec.y) || ref != c->refs[0]) c->mbd = 1;
     c->vectors[(b.y / 16 + 1) * c->vectors_stride + (b.x / 16 + 1)] = vec;
     /* The vector is inside the picture, so this is a plain rectangle copy; chroma
      * rectangles start at half the luma coordinates. */
@@ -798,6 +800,8 @@ static MBlock half_down(MBlock b)
 ITCM_CODE static int decode_mb(VXDecCtx *c, MBlock b, MV pred_vec)
 {
     int mode = br_get_ue(c->gb), ret;
+    /* everything but a zero-vector copy of the previous picture (modes 0 and 2 only split) changes the pixels */
+    if (mode >= 0 && mode < 32 && ((0x00FFBD88u >> mode) & 1)) c->mbd = 1;
     switch (mode) {
     case 0:
         if (b.w == 2) return -1;
@@ -935,6 +939,8 @@ struct VXDecoder {
     uint8_t *bitstream;
     int bitstream_cap;
     uint8_t *rgb;
+    uint8_t *dirty; /* per 16x16 macroblock of the last frame: 1 = differs from the previous picture */
+    int mb_w;
     BitReader last_gb; /* reader state right after the video bits (for audio) */
 };
 
@@ -966,7 +972,10 @@ VXDecoder *vx_open(int width, int height, int quantizer)
     d->coeff_uv = malloc((size_t)(height / 8 + 1) * d->coeff_uv_stride);
     d->vectors = malloc((size_t)(height / 16 + 1) * d->vectors_stride * sizeof(MV));
     d->rgb = malloc((size_t)width * height * 3);
-    if (!d->coeff_y || !d->coeff_uv || !d->vectors || !d->rgb) {
+    d->mb_w = width / 16;
+    d->dirty = malloc((size_t)d->mb_w * (height / 16));
+    if (d->dirty) memset(d->dirty, 1, (size_t)d->mb_w * (height / 16));
+    if (!d->dirty || !d->coeff_y || !d->coeff_uv || !d->vectors || !d->rgb) {
         vx_close(d);
         return NULL;
     }
@@ -979,12 +988,19 @@ void vx_close(VXDecoder *d)
     for (int i = 0; i < 4; i++)
         for (int p = 0; p < 3; p++)
             free(d->plane[i][p]);
+    free(d->dirty);
     free(d->coeff_y);
     free(d->coeff_uv);
     free(d->vectors);
     free(d->bitstream);
     free(d->rgb);
     free(d);
+}
+
+uint8_t *vx_dirty(VXDecoder *d, int *mb_w)
+{
+    *mb_w = d->mb_w;
+    return d->dirty;
 }
 
 int vx_width(VXDecoder *d)
@@ -1089,7 +1105,9 @@ static int vx_decode_impl(VXDecoder *d, const uint8_t *data, int size, uint8_t *
             MV aboveright = c.vectors[(by + 0) * c.vectors_stride + (bx + 2)];
             MV pred_vec = {mid_pred3(left.x, above.x, aboveright.x), mid_pred3(left.y, above.y, aboveright.y)};
             if (br_left(&gb) < 0) return -1;
+            c.mbd = 0;
             if (decode_mb(&c, b, pred_vec) < 0) return -1;
+            d->dirty[by * d->mb_w + bx] = (uint8_t)c.mbd;
         }
     }
     d->written[d->cur] = 1;

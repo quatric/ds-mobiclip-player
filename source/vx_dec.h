@@ -25,6 +25,9 @@ const uint8_t *vx_decode(VXDecoder *d, const uint8_t *data, int size);
 /* As vx_decode(), but returns the three YUV420P planes (Y w*h, U and V w/2*h/2,
  * tightly packed) without the RGB conversion. 0 on success, -1 on error. */
 int vx_decode_yuv(VXDecoder *d, const uint8_t *data, int size, const uint8_t *planes[3]);
+/* Per-16x16-macroblock flags of the last decoded frame (row-major, *mb_w per row): 0 = a
+ * zero-vector copy of the previous decoded picture, 1 = changed. The caller may overwrite them. */
+uint8_t *vx_dirty(VXDecoder *d, int *mb_w);
 int vx_width(VXDecoder *d);
 int vx_height(VXDecoder *d);
 
