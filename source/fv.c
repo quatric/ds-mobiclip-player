@@ -423,17 +423,12 @@ ITCM_CODE static int decode_i_frame(Fv *s, FvBits *br, int dst)
     return 0;
 }
 
-ITCM_CODE static int decode_p_frame(Fv *s, FvBits *br, int dst)
+/* The motion vector section of a P frame: one vector per macroblock, each the median of its
+ * neighbours plus an optional difference. Leaves the reader on the next 16-bit boundary. */
+ITCM_CODE static int parse_vectors(const Fv *s, FvBits *br, int16_t *const mvx, int16_t *const mvy)
 {
-    const int mb_count = s->mb_width * s->mb_height;
-    const int ref = s->ref_index;
-    int coeff[64];
-
-    if (!s->have_reference) return -1;
-
     {
         const int mw = s->mb_width;
-        int16_t *const mvx = s->mvx, *const mvy = s->mvy;
         for (int y = 0; y < s->mb_height; y++)
             for (int x = 0; x < mw; x++) {
                 const int mb = y * mw + x;
@@ -466,6 +461,18 @@ ITCM_CODE static int decode_p_frame(Fv *s, FvBits *br, int dst)
 
     br->bit_pos = (br->bit_pos + 15) & ~15;
     if (br->bit_pos > br->size_bits) return -1;
+    return 0;
+}
+
+ITCM_CODE static int decode_p_frame(Fv *s, FvBits *br, int dst)
+{
+    const int mb_count = s->mb_width * s->mb_height;
+    const int ref = s->ref_index;
+    int coeff[64];
+
+    if (!s->have_reference) return -1;
+
+    if (parse_vectors(s, br, s->mvx, s->mvy) < 0) return -1;
 
     /* Decoded in place: every block that changes is built in a scratch slot (it may read
      * anywhere in the reference, which must stay intact for the whole pass) and copied
@@ -737,6 +744,538 @@ ITCM_CODE static void push_audio(const uint8_t *abuf, int blocks, int channels)
     }
 }
 
+#ifdef ARM9
+/* ---- GPU path: 256 pixel wide pictures ------------------------------------------------------
+ *
+ * The picture lives in VRAM as 16-bit colour (the format of the screen and of a texture). A P
+ * frame is made in three steps that overlap with the next frame's work:
+ *
+ *   1. the motion vectors become a display list: every 8x8 block is a textured quad cut from the
+ *      previous picture at its vector, and the blocks with a half-sample vector get a second pass
+ *      from the neighbouring sample at half alpha (the 3D engine's 6-bit blend is the average the
+ *      format specifies). The 3D engine renders it and display capture writes it into the bank
+ *      of the new picture;
+ *   2. the residual is decoded into small per-block deltas while the engine renders;
+ *   3. once the capture is done the deltas are added to the captured prediction in VRAM.
+ *
+ * Three banks rotate: the picture being captured and finished (LCDC), the previous one that is the
+ * texture of the pass in flight, and the one before that on screen. A block that no later step
+ * touches costs the CPU nothing. Intra blocks and key frames are built on the CPU. */
+#include <malloc.h>
+
+#define GX_W             256
+#define GX_H             192
+#define GX_BIAS          2           /* edges sit 1/8 pixel inside a pixel row: the engine truncates screen positions */
+#define GX_TEXPARAM      0x1ED00000u /* direct colour, 256x256, clamped, texture matrix off */
+
+#define GXC4(a, b, c, d) ((u32)(a) | (u32)(b) << 8 | (u32)(c) << 16 | (u32)(d) << 24)
+#define GX_XY(x, y)      ((u32)((x) & 0xFFFF) | (u32)(y) << 16)
+enum {
+    GXC_COLOR = 0x20,
+    GXC_TEXCOORD = 0x22,
+    GXC_VTX16 = 0x23,
+    GXC_VTXXY = 0x25,
+    GXC_POLYATTR = 0x29,
+    GXC_TEXFMT = 0x2A,
+    GXC_BEGIN = 0x40,
+    GXC_END = 0x41,
+};
+
+static const struct {
+    vu8 *cr;
+    int cap;                                                                             /* DISPCAPCNT bank number */
+} gx_bank[3] = {{(vu8 *)0x04000240, 0}, {(vu8 *)0x04000241, 1}, {(vu8 *)0x04000243, 3}}; /* VRAM A, B, D */
+static u16 *const gx_lcdc[3] = {(u16 *)0x06800000, (u16 *)0x06820000, (u16 *)0x06860000};
+
+/* A quad `w` pixels wide (a run of blocks that share a vector) at (x, y) sampling from (sx, sy). */
+ITCM_CODE static u32 *gx_quad(u32 *d, int x, int y, int w, int sx, int sy)
+{
+    const int b1 = (y + 8 >= GX_H) ? 0 : GX_BIAS; /* the bottom of the screen cannot be pushed */
+    const int x0 = x * 16, x1 = x0 + w * 16, y0 = y * 16 + GX_BIAS, y1 = y * 16 + 128 + b1;
+    const int s0 = sx * 16, s1 = s0 + w * 16, t0 = sy * 16 + GX_BIAS, t1 = sy * 16 + 128 + b1;
+    d[0] = GXC4(GXC_TEXCOORD, GXC_VTX16, GXC_TEXCOORD, GXC_VTXXY);
+    d[1] = GX_XY(s0, t0);
+    d[2] = GX_XY(x0, y0);
+    d[3] = 0; /* z */
+    d[4] = GX_XY(s0, t1);
+    d[5] = GX_XY(x0, y1);
+    d[6] = GXC4(GXC_TEXCOORD, GXC_VTXXY, GXC_TEXCOORD, GXC_VTXXY);
+    d[7] = GX_XY(s1, t1);
+    d[8] = GX_XY(x1, y1);
+    d[9] = GX_XY(s1, t0);
+    d[10] = GX_XY(x1, y0);
+    return d + 11;
+}
+
+/* The display list of one P frame; returns its length in words and the number of rows below the
+ * picture the texture must repeat (a vector may reach past the bottom edge). Neighbouring blocks
+ * with the same vector are drawn as one wider quad. */
+ITCM_CODE static int gx_build_dl(u32 *const d0, const Fv *s, const int16_t *mvx, const int16_t *mvy, int *need_rows)
+{
+    const int mw = s->mb_width, mh = s->mb_height;
+    u32 *d = d0;
+    int maxrow = 0, half = 0;
+
+    *d++ = GXC4(GXC_POLYATTR, GXC_TEXFMT, GXC_COLOR, GXC_BEGIN);
+    *d++ = 0x1F00C0; /* opaque, both faces */
+    *d++ = GX_TEXPARAM;
+    *d++ = 0x7FFF;
+    *d++ = 1; /* quads */
+    for (int by = 0, mb = 0; by < mh; by++)
+        for (int bx = 0; bx < mw;) {
+            const int vx = mvx[mb], vy = mvy[mb];
+            int run = 1;
+            while (bx + run < mw && mvx[mb + run] == vx && mvy[mb + run] == vy)
+                run++;
+            const int sy = by * 8 + (vy >> 1);
+            const int row = sy + 7 + (vy & 1);
+            if (row > maxrow) maxrow = row;
+            half |= (vx | vy) & 1;
+            d = gx_quad(d, bx * 8, by * 8, run * 8, bx * 8 + (vx >> 1), sy);
+            bx += run;
+            mb += run;
+        }
+    if (half) {
+        *d++ = GXC4(GXC_END, GXC_POLYATTR, GXC_TEXFMT, GXC_COLOR);
+        *d++ = 0x0F4080; /* alpha 15, depth test equal: the second sample at half weight */
+        *d++ = GX_TEXPARAM;
+        *d++ = 0x7FFF;
+        *d++ = GXC4(GXC_BEGIN, 0, 0, 0);
+        *d++ = 1;
+        for (int by = 0, mb = 0; by < mh; by++)
+            for (int bx = 0; bx < mw;) {
+                const int vx = mvx[mb], vy = mvy[mb];
+                int run = 1;
+                while (bx + run < mw && mvx[mb + run] == vx && mvy[mb + run] == vy)
+                    run++;
+                if ((vx | vy) & 1)
+                    d = gx_quad(d, bx * 8, by * 8, run * 8, bx * 8 + (vx >> 1) + (vx & 1),
+                                by * 8 + (vy >> 1) + (vy & 1));
+                bx += run;
+                mb += run;
+            }
+    }
+    *d++ = GXC4(GXC_END, 0, 0, 0);
+    int need = maxrow - (GX_H - 1);
+    *need_rows = need < 0 ? 0 : need > 256 - GX_H ? 256 - GX_H : need;
+    return (int)(d - d0);
+}
+
+static inline int gx_idle(void)
+{
+    return !(DMA3_CR & DMA_BUSY) && !(GFX_STATUS & BIT(27)) && (GFX_STATUS & BIT(26));
+}
+
+static void gx_submit(const u32 *d, int words)
+{
+    DC_FlushRange(d, (u32)words * 4);
+    DMA3_SRC = (u32)d;
+    DMA3_DEST = (u32)&GFX_FIFO;
+    DMA3_CR = DMA_FIFO | (u32)words;
+}
+
+/* The picture is swapped to the renderer at the next vblank, so a flush this late would sit out a
+ * whole extra frame: wait for the start of the next one instead. */
+static void gx_swap(void)
+{
+    while (!gx_idle())
+        ;
+    while (REG_VCOUNT >= 188)
+        ;
+    GFX_FLUSH = 0;
+}
+
+/* Bank roles when the picture m is being made: m captured, m-1 the texture, m-2 on screen. */
+static void gx_map(int m)
+{
+    for (int b = 0; b < 3; b++) {
+        const int age = ((m - b) % 3 + 3) % 3;
+        *gx_bank[b].cr = age == 0 ? 0x80 : age == 1 ? 0x83 : 0x81;
+    }
+}
+
+static void gx_capture(int m)
+{
+    REG_DISPCAPCNT = DCAP_ENABLE | DCAP_MODE(DCAP_MODE_A) | DCAP_BANK(gx_bank[m % 3].cap) |
+                     DCAP_SIZE(DCAP_SIZE_256x192) | DCAP_SRC_A(DCAP_SRC_A_3DONLY);
+}
+
+static void gx_setup(void)
+{
+    vramSetBankA(VRAM_A_LCD);
+    vramSetBankB(VRAM_B_LCD);
+    vramSetBankD(VRAM_D_LCD);
+    for (int b = 0; b < 3; b++) {
+        u32 *p = (u32 *)gx_lcdc[b];
+        for (int i = 0; i < 128 * 1024 / 4; i++)
+            p[i] = 0x80008000; /* black, opaque */
+    }
+    videoSetMode(MODE_5_2D | DISPLAY_BG2_ACTIVE);
+    REG_BG2CNT = (u16)BgSize_B16_256x256;
+    REG_BG2PA = 256;
+    REG_BG2PB = 0;
+    REG_BG2PC = 0;
+    REG_BG2PD = 256;
+    REG_BG2X = 0;
+    REG_BG2Y = 0;
+
+    powerOn(POWER_3D_CORE | POWER_MATRIX);
+    while (GFX_BUSY)
+        ;
+    GFX_STATUS |= 1 << 29; /* clear the command fifo */
+    glResetMatrixStack();
+    GFX_CONTROL = 0x9; /* textures and alpha blending */
+    glClearColor(0, 0, 0, 31);
+    glClearPolyID(63);
+    glClearDepth(0x7FFF);
+    glViewport(0, 0, 255, 191);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrthof32(0, 4096, 3072, 0, -4096, 4096);
+    glMatrixMode(GL_TEXTURE);
+    glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+}
+
+static void gx_teardown(void)
+{
+    while (!gx_idle())
+        ;
+    while (REG_DISPCAPCNT & DCAP_ENABLE)
+        ;
+    REG_DISPCAPCNT = 0;
+    powerOff(POWER_3D_CORE | POWER_MATRIX);
+    vramSetBankB(VRAM_B_LCD);
+    vramSetBankD(VRAM_D_LCD);
+    vid_ds_init();
+}
+
+static const uint8_t gx_gx[16] = {0, 1, 0, 1, 4, 5, 4, 5, 0, 1, 0, 1, 4, 5, 4, 5};
+static const uint8_t gx_gy[16] = {0, 0, 1, 1, 0, 0, 1, 1, 4, 4, 5, 5, 4, 4, 5, 5};
+
+/* The macroblock data of a P frame. Intra blocks are built whole (mask bit 3). For the others only
+ * the planes with a coded residual are kept, and of those only the groups of four samples that have
+ * a coefficient: the four levels per group (gms is the bit mask of the groups present), which are
+ * turned into sample deltas when they are added to the prediction. */
+ITCM_CODE static int gx_parse_residual(Fv *s, FvBits *br, uint8_t *slots, uint8_t *mask, uint16_t *gms)
+{
+    static const uint8_t plane_order[3] = {1, 0, 2};
+    const int mb_count = s->mb_width * s->mb_height;
+    int coeff[64];
+    for (int mb = 0; mb < mb_count; mb++) {
+        uint8_t *const slot = slots + mb * 384;
+        int intra;
+        mask[mb] = 0;
+        if ((intra = get_bit(br)) < 0) return -1;
+        if (intra) {
+            if (decode_dct(s, br, coeff) < 0) return -1;
+            reconstruct_intra(slot + 64, NULL, 8, 0, 0, coeff, 1);
+            if (decode_dct(s, br, coeff) < 0) return -1;
+            reconstruct_intra(slot, slot + 64, 8, 0, 0, coeff, 0);
+            if (decode_dct(s, br, coeff) < 0) return -1;
+            reconstruct_intra(slot + 128, slot + 64, 8, 0, 0, coeff, 0);
+            mask[mb] = 7 | 8;
+        } else {
+            for (int component = 0; component < 3; component++) {
+                int coded;
+                const int p = plane_order[component];
+                if ((coded = get_bit(br)) < 0) return -1;
+                if (!coded) continue;
+                if (decode_dct(s, br, coeff) < 0) return -1;
+                int16_t *o = (int16_t *)(slot + p * 128);
+                unsigned gm = 0;
+                for (int g = 0; g < 16; g++) {
+                    const int c0 = coeff[g], c1 = coeff[16 + g], c2 = coeff[32 + g], c3 = coeff[48 + g];
+                    if (!(c0 | c1 | c2 | c3)) continue;
+                    gm |= 1u << g;
+                    o[g * 4] = c0;
+                    o[g * 4 + 1] = c1;
+                    o[g * 4 + 2] = c2;
+                    o[g * 4 + 3] = c3;
+                }
+                gms[mb * 3 + p] = gm;
+                mask[mb] |= 1 << p;
+            }
+        }
+    }
+    return 0;
+}
+
+/* Add `c` (four levels of one group) to channel `sh` of the four samples. */
+static inline void gx_add_group(u32 *v, const int16_t *c, int sh)
+{
+    const int r0 = c[0] * dequant[0] + 16, dct1 = c[1] * dequant[1];
+    const int dct2 = c[2] * dequant[2], dct3 = c[3] * dequant[3];
+    const int t0 = r0 + dct1, t2 = r0 - dct1;
+    const int t1 = dct2 + dct3, t3 = dct2 - dct3;
+    const int dl[4] = {(t0 + t1) >> 5, (t0 - t1) >> 5, (t2 + t3) >> 5, (t2 - t3) >> 5};
+    for (int k = 0; k < 4; k++) {
+        int ch = (int)((v[k] >> sh) & 31) + dl[k];
+        ch = ch < 0 ? 0 : ch > 31 ? 31 : ch;
+        v[k] = (v[k] & ~(31u << sh)) | (u32)ch << sh;
+    }
+}
+
+/* Add the residual of every coded block to the captured prediction, in place. */
+ITCM_CODE static void gx_finish_p(u16 *bank, const uint8_t *slots, const uint8_t *mask, const uint16_t *gms, int mbw,
+                                  int mbh)
+{
+    for (int by = 0, mb = 0; by < mbh; by++)
+        for (int bx = 0; bx < mbw; bx++, mb++) {
+            const int m = mask[mb];
+            if (!m) continue;
+            u16 *const base = bank + by * 8 * GX_W + bx * 8;
+            const uint8_t *sl = slots + mb * 384;
+            if (m & 8) {
+                u32 *row = (u32 *)base;
+                const uint8_t *r = sl, *g = sl + 64, *b = sl + 128;
+                for (int y = 0; y < 8; y++, row += GX_W / 2)
+                    for (int xp = 0; xp < 4; xp++) {
+                        const int i = y * 8 + xp * 2;
+                        row[xp] = (0x8000u | (r[i] >> 3) | (g[i] >> 3) << 5 | (b[i] >> 3) << 10) |
+                                  (0x8000u | (r[i + 1] >> 3) | (g[i + 1] >> 3) << 5 | (b[i + 1] >> 3) << 10) << 16;
+                    }
+                continue;
+            }
+            const unsigned g0 = gms[mb * 3], g1 = gms[mb * 3 + 1], g2 = gms[mb * 3 + 2];
+            const unsigned any = (m & 1 ? g0 : 0) | (m & 2 ? g1 : 0) | (m & 4 ? g2 : 0);
+            for (int g = 0; g < 16; g++) {
+                if (!((any >> g) & 1)) continue;
+                u16 *const px = base + gx_gy[g] * GX_W + gx_gx[g];
+                u32 v[4] = {px[0], px[2], px[2 * GX_W], px[2 * GX_W + 2]};
+                if ((m & 1) && ((g0 >> g) & 1)) gx_add_group(v, (const int16_t *)sl + g * 4, 0);
+                if ((m & 2) && ((g1 >> g) & 1)) gx_add_group(v, (const int16_t *)(sl + 128) + g * 4, 5);
+                if ((m & 4) && ((g2 >> g) & 1)) gx_add_group(v, (const int16_t *)(sl + 256) + g * 4, 10);
+                px[0] = v[0];
+                px[2] = v[1];
+                px[2 * GX_W] = v[2];
+                px[2 * GX_W + 2] = v[3];
+            }
+        }
+}
+
+/* A key frame was decoded into the planes: put it in the bank. */
+ITCM_CODE static void gx_finish_i(u16 *bank, const Fv *s)
+{
+    const uint8_t *r = s->plane[0][0], *g = s->plane[0][1], *b = s->plane[0][2];
+    u32 *d = (u32 *)bank;
+    for (int i = 0; i < GX_W * GX_H; i += 2)
+        *d++ = (0x8000u | (r[i] >> 3) | (g[i] >> 3) << 5 | (b[i] >> 3) << 10) |
+               (0x8000u | (r[i + 1] >> 3) | (g[i + 1] >> 3) << 5 | (b[i + 1] >> 3) << 10) << 16;
+}
+
+static void gx_repeat_rows(u16 *bank, int rows)
+{
+    const u32 *src = (const u32 *)(bank + (GX_H - 1) * GX_W);
+    for (int r = 0; r < rows; r++) {
+        u32 *dst = (u32 *)(bank + (GX_H + r) * GX_W);
+        for (int i = 0; i < GX_W / 2; i++)
+            dst[i] = src[i];
+    }
+}
+
+typedef struct {
+    uint8_t *pkt, *abuf;
+    int pkt_cap, abuf_cap, vlen, ablocks;
+    FvBits br; /* where the macroblock data starts */
+    int valid, is_p, need_rows;
+} GxFrame;
+
+#ifdef FV_GPU_VERIFY
+/* Decode the same packet on the CPU and count the pixels that differ from the bank. */
+static int gx_verify(Fv *ref, const GxFrame *f, const u16 *bank)
+{
+    if (fv_decode(ref, f->pkt, f->vlen) < 0) return -1;
+    const uint8_t *r = ref->plane[0][0], *g = ref->plane[0][1], *b = ref->plane[0][2];
+    int bad = 0;
+    for (int i = 0; i < GX_W * GX_H; i++) {
+        const u16 want = 0x8000 | (r[i] >> 3) | (g[i] >> 3) << 5 | (b[i] >> 3) << 10;
+        if (bank[i] != want) bad++;
+    }
+    return bad;
+}
+#endif
+
+static int fv_play_gpu(FILE *fp, Fv *dec, unsigned nframes, int vpf, int audio, unsigned arate, unsigned achan,
+                       unsigned fps_num, unsigned fps_den)
+{
+    const int mbc = dec->mb_width * dec->mb_height;
+    GxFrame fr[2] = {{0}, {0}};
+    int16_t *mv[2][2];
+    uint8_t *const slots = malloc((size_t)mbc * 384);
+    uint8_t *const mask = calloc(mbc, 1);
+    uint16_t *const gms = calloc((size_t)mbc * 3, sizeof(uint16_t));
+    u32 *const dl = memalign(32, (size_t)(2 * mbc * 11 + 32) * 4);
+    for (int i = 0; i < 2; i++) {
+        mv[i][0] = calloc(mbc, sizeof(int16_t));
+        mv[i][1] = calloc(mbc, sizeof(int16_t));
+    }
+    if (!slots || !mask || !gms || !dl || !mv[0][0] || !mv[0][1] || !mv[1][0] || !mv[1][1]) return -1;
+#ifdef FV_GPU_VERIFY
+    Fv *const ref = fv_open(dec->width, dec->height);
+    long verify_bad = 0;
+    int verify_frames = 0, verify_first = -1;
+#endif
+
+    /* the picture advances once per vblank pair, 1/59.83 s each: play the sound at the same pace */
+    unsigned rate = arate;
+    if (audio) rate = (unsigned)((unsigned long long)arate * 59826 * fps_den / (1000ull * vpf * fps_num));
+    PbCtrl ctrl;
+    if (audio) {
+        snd_stream_start((int)rate);
+        pb_init_audio(&ctrl, (int)nframes, (int)rate);
+    } else {
+        pb_init(&ctrl, (int)nframes);
+    }
+    gx_setup();
+
+    int ret = 0;
+#ifdef SYNC_DEBUG
+    unsigned long long st[7] = {0}; /* read+vectors, residual parse, audio, capture wait, finish, pace, swap+vblank */
+    unsigned tq;
+#define ST_MARK(i) (st[i] += cpuGetTiming() - tq, tq = cpuGetTiming())
+#else
+#define ST_MARK(i) ((void)0)
+#endif
+    for (int m = 0; m < (int)nframes + 2 && !ctrl.stop; m++) {
+        GxFrame *const cur = &fr[m & 1], *const prev = &fr[(m + 1) & 1];
+        const int16_t *const mvx = mv[m & 1][0], *const mvy = mv[m & 1][1];
+        cur->valid = 0;
+        pb_begin(&ctrl, m, vpf);
+#ifdef SYNC_DEBUG
+        tq = cpuGetTiming();
+#endif
+
+        /* 1. read frame m; for a P frame its vectors become the display list, sent to the engine now */
+        if (m < (int)nframes) {
+            uint8_t b4[4];
+            if (fread(b4, 1, 4, fp) != 4) break;
+            const uint32_t field = b4[0] | b4[1] << 8 | b4[2] << 16 | (uint32_t)b4[3] << 24;
+            const unsigned vlen = field & 0x1FFFF, ablocks = field >> 17;
+            if (!vlen || (vlen & 3)) break;
+            if ((int)vlen + 16 > cur->pkt_cap) {
+                uint8_t *nb = realloc(cur->pkt, vlen + 16);
+                if (!nb) break;
+                cur->pkt = nb;
+                cur->pkt_cap = vlen + 16;
+            }
+            if (fread(cur->pkt, 1, vlen, fp) != vlen) break;
+            memset(cur->pkt + vlen, 0, 16);
+            const int abytes = (int)(ablocks * achan * FV_BLOCK_SIZE);
+            cur->ablocks = audio ? (int)ablocks : 0;
+            if (audio && abytes > 0) {
+                if (abytes > cur->abuf_cap) {
+                    uint8_t *nb = realloc(cur->abuf, abytes);
+                    if (!nb) break;
+                    cur->abuf = nb;
+                    cur->abuf_cap = abytes;
+                }
+                if (fread(cur->abuf, 1, abytes, fp) != (size_t)abytes) break;
+            } else {
+                fseek(fp, abytes, SEEK_CUR);
+            }
+            cur->vlen = (int)vlen;
+            cur->br = (FvBits){cur->pkt, (int)vlen * 8, 0};
+            unsigned p_frame, q;
+            if (get_bits(&cur->br, 1, &p_frame) < 0) break;
+            cur->is_p = (int)p_frame;
+            cur->valid = 1;
+            if (p_frame) {
+                if (m == 0 || parse_vectors(dec, &cur->br, (int16_t *)mvx, (int16_t *)mvy) < 0) break;
+                const int words = gx_build_dl(dl, dec, mvx, mvy, &cur->need_rows);
+                gx_submit(dl, words);
+            } else {
+                if (get_bits(&cur->br, 6, &q) < 0) break;
+                cur->need_rows = 0;
+            }
+        }
+
+        ST_MARK(0);
+
+        /* 2. frame m-1: decode its residual while the engine renders it, then finish it in its bank */
+        if (prev->valid) {
+            u16 *const bank = gx_lcdc[(m - 1) % 3];
+            if (prev->is_p) {
+                if (gx_parse_residual(dec, &prev->br, slots, mask, gms) < 0) {
+                    ret = -1;
+                    break;
+                }
+            } else if (decode_i_frame(dec, &prev->br, 0) < 0) {
+                ret = -1;
+                break;
+            }
+            ST_MARK(1);
+            if (prev->ablocks) push_audio(prev->abuf, prev->ablocks, (int)achan);
+            ST_MARK(2);
+            if (prev->is_p) {
+                while (REG_DISPCAPCNT & DCAP_ENABLE)
+                    ;
+                ST_MARK(3);
+                gx_finish_p(bank, slots, mask, gms, dec->mb_width, dec->mb_height);
+            } else {
+                gx_finish_i(bank, dec);
+            }
+            ST_MARK(4);
+            if (cur->valid) gx_repeat_rows(bank, cur->need_rows);
+#ifdef FV_GPU_VERIFY
+            {
+                const int bad = gx_verify(ref, prev, bank);
+                verify_frames++;
+                if (bad) {
+                    verify_bad += bad;
+                    if (verify_first < 0) verify_first = m - 1;
+                }
+                if (m - 1 == 0 || (m - 1) % 60 == 0 || m == (int)nframes + 1)
+                    iprintf("verify f%d: %d bad, total %ld in %d frames (first bad %d)\n", m - 1, bad < 0 ? -1 : bad,
+                            verify_bad, verify_frames, verify_first);
+            }
+#endif
+        }
+
+        /* 3. pace to the sound, send the picture to the renderer, and cross the vblank it lands on */
+#ifdef SYNC_DEBUG
+        if (m == SYNC_STOP) {
+            const int n = m ? m : 1;
+            iprintf("rd%d res%d aud%d cap%d fin%d ms/f\n", (int)(st[0] * 1000 / BUS_CLOCK / n),
+                    (int)(st[1] * 1000 / BUS_CLOCK / n), (int)(st[2] * 1000 / BUS_CLOCK / n),
+                    (int)(st[3] * 1000 / BUS_CLOCK / n), (int)(st[4] * 1000 / BUS_CLOCK / n));
+            iprintf("pace%d swap%d ms/f\n", (int)(st[5] * 1000 / BUS_CLOCK / n), (int)(st[6] * 1000 / BUS_CLOCK / n));
+        }
+#endif
+        pb_wait(&ctrl);
+        ST_MARK(5);
+        if (ctrl.stop) break;
+        if (cur->valid && cur->is_p) gx_swap();
+        swiWaitForVBlank();
+        ST_MARK(6);
+        gx_map(m);
+        if (cur->valid && cur->is_p) gx_capture(m);
+    }
+
+    if (audio) snd_stream_stop();
+#ifdef FV_GPU_HOLD
+    for (;;)
+        swiWaitForVBlank(); /* debug: leave the last picture on the screen */
+#endif
+    gx_teardown();
+    for (int i = 0; i < 2; i++) {
+        free(fr[i].pkt);
+        free(fr[i].abuf);
+        free(mv[i][0]);
+        free(mv[i][1]);
+    }
+    free(slots);
+    free(mask);
+    free(gms);
+    free(dl);
+#ifdef FV_GPU_VERIFY
+    fv_close(ref);
+#endif
+    return ret;
+}
+#endif /* ARM9 */
+
 int fv_play(const char *path)
 {
     FILE *fp = fopen(path, "rb");
@@ -769,6 +1308,15 @@ int fv_play(const char *path)
     int dh = h < VID_DS_H ? (int)h : VID_DS_H;
     int vpf = (int)((60u * fps_den + fps_num / 2) / fps_num);
     if (vpf < 1) vpf = 1;
+
+#if defined(ARM9) && !defined(FV_NO_GPU)
+    if (w == GX_W && h == GX_H && vpf >= 2) {
+        const int r = fv_play_gpu(fp, dec, nframes, vpf, audio, arate, achan, fps_num, fps_den);
+        fv_close(dec);
+        fclose(fp);
+        return r;
+    }
+#endif
 
     uint8_t *pkt = NULL;
     int pkt_cap = 0;
