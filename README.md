@@ -9,7 +9,7 @@ A Nintendo DS homebrew video player for the Mobiclip family of formats, plus a f
 | `.mods` | Mobiclip (MODS), including its audio codecs |
 | `.vx` | Actimagine VX, with VX audio |
 | `.fv` | FastVideo, 256x192 clips take a GPU path (see below) |
-| `.rvid` | Rvid |
+| `.rvid` | RocketVideo v3-5: 16-bit frames, raw or LZ10, with PCM audio |
 | `.dpg` | DPG, with MP2 audio |
 | `.ppm` | Flipnote Studio |
 
